@@ -1,4 +1,4 @@
-const cache = "shopping-v1",
+const cache = "shopping-v2",
   assets = [
     "./",
     "index.html",
@@ -13,7 +13,7 @@ const cache = "shopping-v1",
     "icon512.png",
   ].map((x) => new URL(x, self.registration.scope).href);
 self.oninstall = (e) =>
-  e.waitUntil(caches.open(cache).then((c) => c.addAll(assets)));
+  e.waitUntil(caches.open(cache).then((c) => c.addAll(assets.map(url => new Request(url, {cache:"reload"}))).then(() => self.skipWaiting())));
 self.onactivate = (e) =>
   e.waitUntil(
     caches
@@ -27,12 +27,19 @@ self.onactivate = (e) =>
       )
       .then(() => clients.claim()),
   );
-self.onfetch = (e) => {
-  if (e.request.method === "GET" && assets.includes(e.request.url))
-    e.respondWith(
-      caches
-        .open(cache)
-        .then((c) => c.match(e.request))
-        .then((r) => r || fetch(e.request)),
-    );
+self.onfetch = (event) => {
+  const request = event.request;
+  if (request.method !== "GET") return;
+  const url = new URL(request.url);
+  if (request.mode === "navigate") url.search = "";
+  if (!assets.includes(url.href)) return;
+  if (request.mode === "navigate" || request.destination === "manifest") {
+    event.respondWith(fetch(request, {cache: "no-cache"}).catch(async () => {
+      const saved = await (await caches.open(cache)).match(url.href);
+      return saved || Response.error();
+    }));
+    return;
+  }
+  event.respondWith(caches.open(cache).then(async c =>
+    (await c.match(request)) || fetch(request)));
 };

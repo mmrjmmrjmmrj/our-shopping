@@ -384,3 +384,4 @@ summary {
     padding: 15px;
   }
 }
+#install[hidden] { display: none; }

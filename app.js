@@ -766,6 +766,23 @@ document.onclick = async (e) => {
     }
   }
 };
+const installButton = document.getElementById("install");
+if (installButton) window.addEventListener("beforeinstallprompt", event => {
+  if (matchMedia("(display-mode: standalone)").matches) return;
+  event.preventDefault();
+  installButton.hidden = false;
+  installButton.onclick = async () => {
+    installButton.hidden = true;
+    try {
+      await event.prompt();
+    } catch {
+      note("פתחו את תפריט Chrome ובחרו הוספה למסך הבית");
+    }
+  };
+});
+if (installButton) window.addEventListener("appinstalled", () => {
+  installButton.hidden = true;
+});
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js");
 window.onoffline = () => connection(false);
 window.ononline = refresh;
