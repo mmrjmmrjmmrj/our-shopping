@@ -1,0 +1,69 @@
+from playwright.sync_api import sync_playwright
+import time,threading,http.server,os
+class Quiet(http.server.SimpleHTTPRequestHandler):
+ def log_message(self,*a): pass
+server=http.server.ThreadingHTTPServer(('127.0.0.1',0),Quiet)
+threading.Thread(target=server.serve_forever,daemon=True).start()
+state=dict(products=[],needs=[],cart=[],history=[],ready=False,revision=0)
+def mock(route):
+ r=route.request
+ headers={'Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'*'}
+ if r.method=='OPTIONS':return route.fulfill(status=204,headers=headers)
+ if '/auth/' in r.url:return route.fulfill(headers=headers,json=dict(access_token='local-test',refresh_token='test',expires_in=3600,user=dict(id='test')))
+ if 'shop_write' in r.url:
+  payload=r.post_data_json
+  assert payload['ver']==state['revision']
+  state['revision']+=1
+  for key,values in payload['changes'].items():
+   if key=='ready':state[key]=values
+   elif key=='purchase':state['history'].append(values)
+   else:
+    for v in values:
+     state[key]=[x for x in state[key] if x['id']!=v['id']]
+     if not v.get('remove') and not v.get('resolved'):state[key].append(dict(prices=[],**{k:w for k,w in v.items() if k!='prices'}))
+  return route.fulfill(status=204,headers=headers)
+ route.fulfill(json=state,headers=headers)
+with sync_playwright() as w:
+ b=w.chromium.launch(executable_path='/usr/bin/chromium')
+ errors=[]
+ def phone(width):
+  p=b.new_page(viewport=dict(width=width,height=880))
+  p.set_default_timeout(4000)
+  p.on('pageerror',lambda e:(print(e),errors.append(e)))
+  p.on('console',lambda m:print(m.text[:200]) if m.type=='error' else None)
+  p.route('https://*.supabase.co/**',mock)
+  p.goto('http://127.0.0.1:%d/'%server.server_port)
+  p.fill('[name=email]','local@example.invalid')
+  p.fill('[name=password]','local-test')
+  p.click('form .primary')
+  p.wait_for_selector('.tile')
+  assert p.evaluate('document.documentElement.scrollWidth<=innerWidth')
+  p.evaluate('navigator.serviceWorker.ready.then(()=>true)')
+  return p
+ p=phone(412)
+ q=phone(340)
+ p.screenshot(path='/tmp/home.png')
+ def click(a):p.click('[data-do="'+a+'"]')
+ def fill(k,v):p.fill('dialog [name='+k+']',v)
+ def save():
+  p.click('footer .primary')
+  p.wait_for_selector('dialog',state='hidden')
+ click('4');click('product');fill('name','חלב');fill('price','6.5');save()
+ p.wait_for_selector('article')
+ click('2');click('need');fill('name','חלב');save()
+ p.wait_for_selector('article')
+ click('1');p.click('[data-do^="include"]');click('ready')
+ p.click('[data-do^="toggle"]');p.wait_for_selector('[data-do=finish]')
+ p.click('[data-do^="toggle"]');p.wait_for_selector('[data-do=finish]',state='hidden')
+ p.click('[data-do^="toggle"]');click('finish');save()
+ q.wait_for_selector('text=1 קניות',timeout=11000)
+ assert len(state['history'])==1 and not state['cart'] and not state['needs']
+ click('4');p.click('[data-do^="product:"]')
+ p.on('dialog',lambda d:d.accept())
+ p.click('[data-do^="archive"]');p.wait_for_selector('article',state='hidden')
+ click('0');click('5')
+ p.set_input_files('[name=photos]','icon192.png')
+ p.get_by_text('בדקו את הטקסט שזוהה').wait_for(timeout=20000)
+ p.unroute_all();p.context.set_offline(True);p.reload();p.wait_for_selector('aside')
+ assert not errors
+ print('PASS')
