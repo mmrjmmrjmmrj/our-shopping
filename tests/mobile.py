@@ -101,6 +101,14 @@ with sync_playwright() as w:
  p.evaluate('''void (window.SpeechRecognition=class {start(){this.onresult({resultIndex:0,results:[Object.assign([{transcript:"שני תפוחים, לחם"}],{isFinal:true})]});this.onend()}})''')
  click('voice')
  assert p.input_value('#quick')=='2 תפוחים\nלחם'
+ p.evaluate("""void (window.SpeechRecognition=class {start(){this.onerror({error:"network"});this.onend()}})""")
+ click('voice')
+ assert 'שירות זיהוי' in p.inner_text('#voiceStatus')
+ click('keyboard')
+ assert p.input_value('#quick')=='2 תפוחים\nלחם'
+ p.fill('#quick','שני תפוחים ולחם')
+ click('splitSpeech')
+ assert p.input_value('#quick')=='2 תפוחים\nלחם'
  p.fill('#quick','2 תפוחים, לחם\nתפוחים')
  click('batch')
  p.wait_for_selector('[data-do^="remove:"]')

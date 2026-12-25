@@ -176,14 +176,23 @@ async function discardLocal() {
   render();
 }
 let recognition, undoChange, undoTimer;
+function voiceStatus(message, help = false) {
+  const status = $("#voiceStatus");
+  if (!status) return;
+  status.textContent = message;
+  if (help)
+    status.insertAdjacentHTML(
+      "beforeend",
+      btn("keyboard", "הכתבה דרך המקלדת", "wide"),
+    );
+}
 function dictate() {
   if (recognition) {
     recognition.stop();
     return;
   }
   const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!Speech)
-    return note("השתמשו במיקרופון של המקלדת. הדפדפן אינו תומך בהכתבה ישירה");
+  if (!Speech) return voiceStatus("הדפדפן אינו תומך בהכתבה ישירה.", true);
   if (
     !sessionStorage.voiceOK &&
     !confirm(
@@ -196,15 +205,28 @@ function dictate() {
     rec = new Speech();
   recognition = rec;
   rec.lang = "he-IL";
-  rec.continuous = true;
-  rec.interimResults = false;
+  rec.continuous = false;
+  rec.interimResults = true;
+  let received = false,
+    interim = "";
+  voiceStatus("פותחים את המיקרופון…");
+  rec.onstart = () =>
+    voiceStatus("מקשיב… אמרו משפט קצר, למשל שני חלב, לחם וביצים.");
+
   const paint = () => {
     const b = $('[data-do="voice"]');
     if (b) b.textContent = recognition ? "עצירת הכתבה" : "🎙 הכתבה בעברית";
   };
   rec.onresult = (e) => {
+    if (recognition !== rec) return;
     for (let i = e.resultIndex; i < e.results.length; i++) {
-      if (!e.results[i].isFinal) continue;
+      if (!e.results[i].isFinal) {
+        interim = e.results[i][0].transcript;
+        voiceStatus(interim);
+        continue;
+      }
+      received = true;
+      interim = "";
       const line = speechList(e.results[i][0].transcript, data.products);
       drafts[dest] = [drafts[dest], line].filter(Boolean).join("\n");
     }
@@ -213,22 +235,48 @@ function dictate() {
       previewList();
     }
   };
-  rec.onerror = (e) =>
-    note(
-      e.error === "not-allowed"
-        ? "יש לאפשר גישה למיקרופון"
-        : "ההכתבה נעצרה. בדקו חיבור או השתמשו במקלדת",
-    );
-  rec.onend = () => {
+  function finish(error) {
+    if (recognition !== rec) return;
     recognition = null;
     paint();
-  };
+    if (page !== dest) return;
+    if (interim && !received) {
+      drafts[dest] = [drafts[dest], speechList(interim, data.products)]
+        .filter(Boolean)
+        .join("\n");
+      $("#quick").value = drafts[dest];
+      previewList();
+      voiceStatus("התקבל תמלול חלקי. בדקו את הכמויות והשמות לפני אישור.");
+      return;
+    }
+    const messages = {
+      "no-speech": "לא נשמע דיבור. לחצו שוב ודברו כשמופיע ״מקשיב״.",
+      "audio-capture":
+        "המיקרופון אינו זמין. סגרו שיחות או יישומים שמשתמשים בו.",
+      "not-allowed":
+        "אין גישה למיקרופון. אפשרו מיקרופון ל־Chrome בהגדרות הטלפון ובהרשאות האתר.",
+      "service-not-allowed": "שירות זיהוי הדיבור חסום בדפדפן הזה.",
+      network:
+        "לא ניתן להתחבר לשירות זיהוי הדיבור. נסו לעבור בין Wi-Fi לנתונים סלולריים.",
+      "language-not-supported": "שירות הדיבור אינו תומך בעברית במכשיר הזה.",
+      aborted: "ההכתבה הופסקה. לחצו שוב כדי להתחיל.",
+    };
+    if (error)
+      voiceStatus(
+        messages[error] || "זיהוי הדיבור נעצר (" + error + ").",
+        true,
+      );
+    else if (received)
+      voiceStatus("בדקו את הרשימה. אפשר ללחוץ שוב להוספת מוצרים.");
+    else voiceStatus("לא התקבל תמלול. נסו שוב עם משפט קצר.", true);
+  }
+  rec.onerror = (e) => finish(e.error);
+  rec.onend = () => finish();
   try {
-    rec.start();
     paint();
-  } catch {
-    rec.onend();
-    note("לא ניתן להתחיל הכתבה");
+    rec.start();
+  } catch (e) {
+    finish(e.name);
   }
 }
 function liveBudget(cart) {
@@ -744,7 +792,9 @@ function quickBox() {
   return `<section class="quick">
     <label for="quick">הוספת כמה מוצרים יחד</label>
     ${btn("voice", recognition ? "עצירת הכתבה" : "🎙 הכתבה בעברית", "wide")}
+    <small id="voiceStatus" role="status">אמרו משפט קצר בכל לחיצה. אפשר גם להשתמש במיקרופון שבמקלדת.</small>
     <textarea id="quick" placeholder="למשל 2 חלב, לחם, ביצים" rows="2">${esc(drafts[page])}</textarea>
+    ${btn("splitSpeech", "פיצול טקסט מוכתב למוצרים", "wide")}
     <div id="preview" aria-live="polite"></div>
   </section>`;
 }
@@ -1211,6 +1261,19 @@ document.onclick = async (e) => {
       return discardLocal();
     case "undo":
       return undoLast();
+    case "keyboard":
+      $("#quick").focus();
+      return voiceStatus(
+        "לחצו על המיקרופון במקלדת. בסיום לחצו על ״פיצול טקסט מוכתב למוצרים״.",
+      );
+    case "splitSpeech":
+      if (!drafts[page].trim()) return $("#quick").focus();
+      $("#quick").value = drafts[page] = speechList(
+        drafts[page],
+        data.products,
+      );
+      previewList();
+      return voiceStatus("בדקו את הפיצול לפני אישור.");
     case "voice":
       return dictate();
     case "route":
