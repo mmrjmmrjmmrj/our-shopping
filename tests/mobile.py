@@ -82,6 +82,25 @@ with sync_playwright() as w:
  click('4')
  p.on('dialog',lambda d:d.accept())
  p.click('[data-do^="archive"]');p.wait_for_selector('article',state='hidden')
+ click('1')
+ p.fill('#quick','2 תפוחים, לחם\nתפוחים')
+ click('batch')
+ p.wait_for_selector('[data-do^="remove:"]')
+ assert len(state['cart'])==2 and state['cart'][0]['quantity']==3
+ click('2')
+ p.fill('#quick','תפו, גבינה')
+ p.click('[data-do^="pick:"]')
+ assert 'תפוחים' in p.input_value('#quick')
+ click('both')
+ p.wait_for_selector('[data-do^="remove:"]')
+ p.get_by_text('גבינה',exact=False).first.wait_for()
+ assert len(state['needs'])==2 and len(state['cart'])==3
+ assert len([x for x in state['products'] if not x.get('archived')])==3
+ click('2')
+ p.fill('#quick','ביצים')
+ click('batch')
+ p.wait_for_selector('[data-do^="include:"]')
+ assert len(state['needs'])==3 and len(state['cart'])==3
  click('0');click('5')
  p.set_input_files('[name=photos]','icon192.png')
  p.get_by_text('בדקו את הטקסט שזוהה').wait_for(timeout=20000)

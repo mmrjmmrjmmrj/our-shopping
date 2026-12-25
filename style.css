@@ -398,3 +398,9 @@ article .trash:active {
   article:has(.trash) { padding-inline: 6px; gap: 3px; }
   article:has(.trash) button:not(.grow) { padding-inline: 6px; }
 }
+.quick { background:#e7f5ed; padding:14px; border-radius:18px; margin:10px 0; }
+.quick label { margin:0; }
+#quick { background:white; height:74px; resize:vertical; }
+.entry { padding:10px 0; border-bottom:1px solid #c7dfd4; }
+.entry button { display:inline-flex; background:white; margin:5px 0 0 5px; }
+output { pointer-events: none; }

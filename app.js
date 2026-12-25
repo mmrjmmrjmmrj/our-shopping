@@ -1,6 +1,6 @@
 import { createClient } from "./client.js";
 import icons from "./icons.js";
-import { sum, cash, norm, matches, parse, round } from "./logic.js";
+import { listEntries, sum, cash, norm, matches, parse, round } from "./logic.js";
 const api = createClient(
   "https://hyablqkuhyypscimpnbe.supabase.co",
   "sb_publishable_lQ1uv2uyK15JTXLg_7FgjA_Ns00TX70",
@@ -167,7 +167,7 @@ function logout() {
   sessionStorage.removeItem("our-family-user");
   location.replace(location.pathname);
 }
-async function write(changes) {
+async function write(changes, onSaved) {
   if (busy) return;
   if (!navigator.onLine) {
     connection(false);
@@ -194,6 +194,7 @@ async function write(changes) {
     document.body.append($("output"));
     dialog.close();
     dirty = false;
+    onSaved?.();
     if (page === 1 && changes.cart && !changes.purchase) search = "";
     if (changes.purchase && page === 5) {
       ocrText = "";
@@ -263,6 +264,7 @@ function render() {
   if (page === 1) {
     html += `<div class="row">${btn(4, "הוספת מוצרים", "primary", "plus")}${btn(3, money(total) + (unknown.length ? " חלקי" : ""), "", "wallet")}</div>`;
     html += `<input type="search" aria-label="חיפוש מוצר" placeholder="חיפוש מוצר או הוספת מוצר חדש" value="${esc(search)}"><section id="catalog" aria-live="polite"></section>`;
+    html += quickBox();
     if (missing.length)
       html += `<section class="notice"><b>חסרים ברשימה (${missing.length})</b>${missing.map(needRow).join("")}</section>`;
     if (cart.length)
@@ -290,6 +292,7 @@ function render() {
   if (page === 2)
     html +=
       btn("need", "הוספת חוסר", "primary wide", "plus") +
+      quickBox() +
       (needs.map(needRow).join("") || "<p>אין חוסרים פתוחים</p>");
   if (page === 3)
     html +=
@@ -311,7 +314,16 @@ function render() {
       btn("backup", "הורדת גיבוי JSON", "wide") +
       "<p>להתקנה ב־Android פתחו ב־Chrome ובחרו בתפריט ״הוספה למסך הבית״.</p>" +
       btn("logout", "יציאה", "wide");
+  const typing = document.activeElement?.id === "quick";
+  const pos = typing && $("#quick").selectionStart;
   main.innerHTML = html;
+  if ($("#quick")) {
+    previewList();
+    if (typing) {
+      $("#quick").focus({preventScroll:true});
+      $("#quick").setSelectionRange(pos,pos);
+    }
+  }
   if (page === 4 || page === 1) drawCatalog();
 }
 
@@ -369,7 +381,61 @@ function drawCatalog() {
   $("#catalog").insertAdjacentHTML("afterbegin", create);
 
 }
-function add(p, n, creating = false) {
+const drafts = {1:"",2:""};
+function quickBox() {
+  return `<section class="quick">
+    <label for="quick">הוספת כמה מוצרים יחד</label>
+    <textarea id="quick" placeholder="למשל 2 חלב, לחם, ביצים" rows="2">${esc(drafts[page])}</textarea>
+    <div id="preview" aria-live="polite"></div>
+  </section>`;
+}
+function previewList() {
+  const rows = listEntries(drafts[page],data.products);
+  $("#preview").innerHTML = rows.length ? `<small>הפרידו בפסיקים או בשורות. מוצרים חדשים יישמרו במאגר באישור.</small>` +
+    rows.map(({name,quantity,product,suggestions},index) => {
+      const open = page===2 && data.needs.some(n=>norm(n.name)===norm(name));
+      const info = product ? [product.brand,product.category,money(product.price)].filter(Boolean).join(" · ") : "חדש במאגר";
+      return `<div class="entry"><b>${esc(name)} × ${quantity}</b>
+        <small>${esc(info)}${open?" · כבר בחוסרים, יישמר החוסר הקיים":""}</small>
+        ${suggestions.map(p=>btn("pick:"+index+":"+p.id,esc(p.name)+" "+esc(p.brand))).join("")}</div>`;
+    }).join("") +
+    btn("batch",page===1?"אישור והוספה לקנייה":"אישור והוספה לחוסרים","primary wide") +
+    (page===2 ? btn("both","אישור והוספה גם לקנייה","wide") : "") : "";
+}
+function chooseMatch(index,key) {
+  const rows=listEntries(drafts[page],data.products);
+  rows[index].name=by(data.products,key).name;
+  drafts[page]=rows.map(r=>r.quantity+" × "+r.name).join("\n");
+  $("#quick").value=drafts[page];
+  previewList();
+}
+async function submitList(both) {
+  const source=page, text=drafts[source];
+  const rows=listEntries(text,data.products);
+  if (!rows.length || rows.some(r=>!Number.isFinite(r.quantity)||r.quantity<=0))
+    return note("בדקו את הכמויות ברשימה");
+  const changes={products:[],cart:[],needs:[]};
+  for (const row of rows) {
+    const {name,quantity}=row;
+    const product=row.product || {id:id(),name,category:"כללי",unit:"יחידה",price:null};
+    if (!row.product) changes.products.push(product);
+    const need=data.needs.find(n=>norm(n.name)===norm(name));
+    if (source===2 && !need) changes.needs.push({id:id(),name,quantity,note:"",resolved:false,created_at:new Date().toISOString()});
+    if (source===1 || both) {
+      const item=cartItem(product,{name,quantity:both?Math.max(quantity,need?.quantity||0):quantity});
+      const old=by(data.cart,item.id);
+      if (old && source===1) item.quantity=round(old.quantity+quantity);
+      changes.cart.push(item);
+    }
+  }
+  if (!changes.cart.length && !changes.needs.length && !changes.products.length)
+    return note("כל המוצרים כבר מופיעים בחוסרים");
+  await write(changes,()=>{
+    if(drafts[source]===text) drafts[source]="";
+    if(both && page===source) go(1);
+  });
+}
+function cartItem(p,n) {
   const old = data.cart.find((c) =>
     p ? c.product_id === p.id : norm(c.name) === norm(n.name),
   );
@@ -391,6 +457,10 @@ function add(p, n, creating = false) {
         estimate: p?.price ?? null,
         bought: false,
       };
+  return c;
+}
+function add(p, n, creating = false) {
+  const c=cartItem(p,n);
   return write(creating ? {products:[p], cart:[c]} : {cart:[c]});
 }
 async function photo(file, old) {
@@ -644,7 +714,7 @@ async function recognize(files) {
     for (const file of files) {
       const result = await worker.recognize(file);
       ocrText += "\n" + result.data.text;
-      if ($("textarea")) $("textarea").value = ocrText;
+      if (page === 5 && $("textarea")) $("textarea").value = ocrText;
     }
     note("בדקו את הטקסט שזוהה");
   } catch (err) {
@@ -656,7 +726,7 @@ async function recognize(files) {
   }
 }
 window.onbeforeunload = (e) => {
-  if (dirty || busy || ocrText) {
+  if (dirty || busy || ocrText || drafts[1] || drafts[2]) {
     e.preventDefault();
     e.returnValue = true;
   }
@@ -667,6 +737,10 @@ dialog.onclose = () => {
 document.oninput = (e) => {
   if (dialog.open) dirty = true;
   const el = e.target;
+  if (el.id==="quick") {
+    drafts[page]=el.value;
+    return previewList();
+  }
   if (el.type === "search") {
     search = el.value;
     drawCatalog();
@@ -711,6 +785,9 @@ document.onclick = async (e) => {
       document.body.append($("output"));
       dialog.close();
       return refresh();
+    case "pick": return chooseMatch(+k,act.split(":")[2]);
+    case "batch": return submitList(false);
+    case "both": return submitList(true);
     case "newSearch":
       return product({name: /^\d+$/.test(search.trim()) ? "" : search.trim()});
     case "product":

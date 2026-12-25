@@ -32,3 +32,26 @@ export function parse(text) {
   }
   return { items, date, total };
 }
+
+export function listEntries(text, products) {
+  const catalog = products.filter(p => !p.archived);
+  const grouped = new Map();
+  for (let line of text.split(/[,;،\n]+/)) {
+    line = line.trim().replace(/^[-•]\s+/, "");
+    if (!line) continue;
+    const qty = line.match(/^(\d+(?:\.\d+)?)\s*(?:[x×*]\s*|\s+)(.+)$/i)
+      || line.match(/^(.+?)\s*[x×*]\s*(\d+(?:\.\d+)?)$/i)?.map((v,i,a) => i ? a[3-i] : v);
+    const name = qty ? qty[2].trim() : line;
+    const quantity = qty ? +qty[1] : 1;
+    const key = norm(name);
+    const product = catalog.find(p => norm(p.name) === key)
+      || catalog.find(p => norm([p.name,p.brand].join(" ")) === key || p.barcode === key);
+    const token = product ? product.id : "new:" + key;
+    const previous = grouped.get(token);
+    const suggestions = product ? [] : catalog.filter(p =>
+      norm([p.name,p.brand].join(" ")).includes(key)).slice(0,4);
+    grouped.set(token,{name:product?.name || name,product,suggestions,
+      quantity:round((previous?.quantity || 0)+quantity)});
+  }
+  return [...grouped.values()];
+}
