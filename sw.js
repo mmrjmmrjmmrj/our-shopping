@@ -1,4 +1,4 @@
-const cache = "shopping-v5",
+const cache = "shopping-v6",
   assets = [
     "./",
     "index.html",

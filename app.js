@@ -1,6 +1,6 @@
 import { createClient } from "./client.js";
 import icons from "./icons.js";
-import { listEntries, sum, cash, norm, matches, parse, round } from "./logic.js";
+import { projectedCart, listEntries, sum, cash, norm, matches, parse, round } from "./logic.js";
 const api = createClient(
   "https://hyablqkuhyypscimpnbe.supabase.co",
   "sb_publishable_lQ1uv2uyK15JTXLg_7FgjA_Ns00TX70",
@@ -226,12 +226,13 @@ function go(n) {
 }
 function render() {
   brand();
-  const { products, cart, needs, history, ready } = data;
+  const { products, needs, history, ready } = data;
+  const cart=planned();
   const active = cart.filter((c) => !c.bought),
     done = cart.filter((c) => c.bought),
     missing = needs.filter((n) => !cart.some((c) => matches(c, n))),
-    unknown = cart.filter((c) => c.unit_price == null);
-  const total = sum(cart),
+    unknown = cart.filter((c) => c.estimate == null);
+  const total = expected(cart),
     catalog = products.filter((p) => !p.archived);
   nav.innerHTML = [0, 1, 2, 4, 6]
     .map((n, i) =>
@@ -262,9 +263,18 @@ function render() {
       `<h2>מה עושים היום?</h2><div class="grid">${[1, 2, 3, 4, 5, 6].map((i) => btn(i, `<b>${titles[i]}</b><small>${subs[i]}</small>`, "tile", symbols[i])).join("")}</div>`;
   }
   if (page === 1) {
+    if(cart.length) {
+      html+=`<section class="trip"><b>עלות משוערת${unknown.length?" חלקית":""} · ${money(total)}</b>
+        <small>${ready?"סמנו ריבוע כדי להעביר לעגלה. לחיצה נוספת תחזיר לרשימה.":estimateInfo}</small>
+        ${unknown.length?`<small>ללא מחיר: ${unknown.length}</small>`:""}
+        ${btn("ready",ready?"חזרה לעריכה":"הרשימה מוכנה · התחלת קנייה",ready?"wide":"primary wide")}
+        ${btn("print","הדפסה או שמירה כ־PDF","wide")}</section>`;
+    }
+    if(!ready){
     html += `<div class="row">${btn(4, "הוספת מוצרים", "primary", "plus")}${btn(3, money(total) + (unknown.length ? " חלקי" : ""), "", "wallet")}</div>`;
     html += `<input type="search" aria-label="חיפוש מוצר" placeholder="חיפוש מוצר או הוספת מוצר חדש" value="${esc(search)}"><section id="catalog" aria-live="polite"></section>`;
     html += quickBox();
+    }
     if (missing.length)
       html += `<section class="notice"><b>חסרים ברשימה (${missing.length})</b>${missing.map(needRow).join("")}</section>`;
     if (cart.length)
@@ -279,13 +289,9 @@ function render() {
     if (!active.length)
       html += `<p>${done.length ? "כל המוצרים בעגלה" : "הרשימה ריקה. בחרו מוצרים מהמאגר."}</p>`;
     if (done.length)
-      html += "<h3>בעגלה</h3>" + done.map((x) => cartRow(x, true)).join("");
-    if (cart.length)
-      html += btn(
-        "ready",
-        ready ? "חזרה לעריכה" : "הרשימה מוכנה",
-        ready ? "wide" : "primary wide",
-      );
+      html += `<section id="taken"><h3>בעגלה · ${done.length} · ${money(expected(done))}${done.some(x=>x.estimate==null)?" (חלקי)":""}</h3>${done.map(x=>cartRow(x,true)).join("")}</section>`;
+    if(cart.length) html+=paperList(cart);
+    if(ready&&!cart.length) html+=btn("ready","חזרה לעריכה","wide");
     if (done.length)
       html += btn("finish", "סיום קנייה", "primary wide", "check");
   }
@@ -296,7 +302,7 @@ function render() {
       (needs.map(needRow).join("") || "<p>אין חוסרים פתוחים</p>");
   if (page === 3)
     html +=
-      summary +
+      summary + `<p>${estimateInfo}</p>` +
       `<section class="panel">${number("reserve", "רזרבה באחוזים", reserve, true)}<h3>משיכה מומלצת • בכפולות של 50 ₪</h3><strong id="cash">${money(cash(total, reserve))}</strong></section>` +
       (unknown.length
         ? "<h3>לא נכללו בחישוב</h3>" +
@@ -324,7 +330,7 @@ function render() {
       $("#quick").setSelectionRange(pos,pos);
     }
   }
-  if (page === 4 || page === 1) drawCatalog();
+  if ($("#catalog")) drawCatalog();
 }
 
 function needRow(n) {
@@ -336,8 +342,26 @@ function trashButton(item, catalog = false) {
   const label = catalog ? "הסרה מהמאגר" : "מחיקה מהרשימה";
   return btn(action + item.id, `<span>${label} של ${esc(item.name)}</span>`, "trash", "trash-2");
 }
+const estimateInfo = "אומדן לפי מחיר ממוצע משוקלל בכמות ב־3 החודשים האחרונים. בהיעדר נתונים נלקח מחיר הרשימה. מחיר שהוזן ידנית מקבל עדיפות.";
+const planned = () => projectedCart(data,today());
+const expected = rows => sum(rows.map(x=>({...x, unit_price:x.estimate})));
+function paperList(cart) {
+  const unknown=cart.filter(x=>x.estimate==null).length;
+  const groups=[...new Set(cart.map(x=>x.category))];
+  return `<section id="paper" dir="rtl"><h1>רשימת קניות · ${new Date().toLocaleDateString("he-IL")}</h1>
+    <h2>עלות משוערת${unknown?" חלקית":""} · ${money(expected(cart))}</h2>
+    ${unknown?`<p>מוצרים ללא מחיר שלא נכללו בסכום: ${unknown}</p>`:""}
+    <p>${estimateInfo}</p>
+    <table><thead><tr><th>נלקח</th><th>מוצר</th><th>כמות</th><th>ליחידה</th><th>סה״כ</th></tr></thead>
+    ${groups.map(cat=>`<tbody><tr><th colspan="5">${esc(cat||"כללי")}</th></tr>
+    ${cart.filter(x=>x.category===cat).map(x=>`<tr><td><b>${x.bought?"✓":""}</b></td><td>${esc(x.name)}</td><td>${x.quantity}</td><td>${money(x.estimate)}</td><td>${x.estimate==null?"—":money(expected([x]))}</td></tr>`).join("")}</tbody>`).join("")}
+    </table></section>`;
+}
 function cartRow(x, shop) {
-  return `<article>${btn("item:" + x.id, `<div>${esc(x.name)}<small>${x.quantity} × ${money(x.unit_price)}</small></div>`, "plain grow")}${shop ? btn("toggle:" + x.id, x.bought ? "ביטול" : "נרכש", x.bought ? "" : "primary", x.bought ? "undo-2" : "check") : btn("item:" + x.id, "עריכה")}${page === 1 ? trashButton(x) : ""}</article>`;
+  const label=x.bought?"החזרה לרשימה":"העברה לעגלה";
+  const mark=`<button type="button" data-do="toggle:${x.id}" role="checkbox" aria-checked="${!!x.bought}" aria-label="${label} · ${esc(x.name)}" class="mark"><b>${x.bought?"✓":""}</b></button>`;
+  const details=`<div>${esc(x.name)}<small>${x.quantity} × ${money(x.estimate)}${x.estimate!=null && x.quantity!==1?" = "+money(expected([x])):""}</small>${shop && x.unit_price!==x.estimate ? `<small>מחיר ברשימה: ${money(x.unit_price)}</small>`:""}</div>`;
+  return `<article>${shop?mark:""}${btn("item:"+x.id,details,"plain grow")}${shop?"":btn("item:"+x.id,"עריכה")}${page===1&&!shop?trashButton(x):""}</article>`;
 }
 function drawCatalog() {
   let rows = data.products.filter(
@@ -457,6 +481,7 @@ function cartItem(p,n) {
         estimate: p?.price ?? null,
         bought: false,
       };
+  if(data.ready && !old) return projectedCart({...data,ready:false,cart:[c]},today())[0];
   return c;
 }
 function add(p, n, creating = false) {
@@ -748,7 +773,7 @@ document.oninput = (e) => {
   if (el.name === "reserve" && el.validity.valid) {
     reserve = +el.value;
     localStorage.reserve = reserve;
-    $("#cash").textContent = money(cash(sum(data.cart), reserve));
+    $("#cash").textContent = money(cash(expected(planned()), reserve));
   }
   if (el.tagName === "TEXTAREA") ocrText = el.value;
 };
@@ -817,8 +842,10 @@ document.onclick = async (e) => {
             needs: [{ ...f, id: id(), quantity: +f.quantity, resolved: false }],
           }),
       );
+    case "print":
+      return window.print();
     case "ready":
-      return write({ ready: !data.ready });
+      return write(data.ready ? {ready:false} : {ready:true,cart:planned()});
     case "item":
       return item(c);
     case "toggle":

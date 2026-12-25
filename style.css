@@ -404,3 +404,23 @@ article .trash:active {
 .entry { padding:10px 0; border-bottom:1px solid #c7dfd4; }
 .entry button { display:inline-flex; background:white; margin:5px 0 0 5px; }
 output { pointer-events: none; }
+.trip {padding:14px;background:#e7f5ed;border-radius:18px}
+.trip button {margin:6px 0;background:white}
+.trip .primary {background:var(--green)}
+.mark {width:52px;height:52px;flex:none;background:transparent}
+.mark b, #paper td b {display:inline-grid;place-items:center;border:2px solid currentColor;width:27px;height:27px;border-radius:5px}
+.mark[aria-checked=true] b {background:var(--green);color:white;border-color:var(--green)}
+#taken article {background:#e7f5ed}
+#paper {display:none}
+@media print {
+  @page {margin:14mm}
+  body:has(#paper) {background:white;color:black;margin:0;padding:0;max-width:none;font-size:12pt}
+  body:has(#paper)>:not(main), main:has(#paper)>:not(#paper) {display:none!important}
+  #paper {display:block}
+  #paper table {border-collapse:collapse;width:100%}
+  #paper th,#paper td {border-bottom:1px solid #aaa;text-align:right;padding:6pt}
+  #paper tr {break-inside:avoid}
+  #paper tbody tr:first-child {break-after:avoid}
+  #paper td b {width:15pt;height:15pt;border:1pt solid black;border-radius:0}
+  #paper p {font-size:10pt;color:black}
+}

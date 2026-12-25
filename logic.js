@@ -55,3 +55,31 @@ export function listEntries(text, products) {
   }
   return [...grouped.values()];
 }
+
+// Three calendar months ending today, clamped to the target month's last day.
+export function projectedCart({cart,history,products,ready}, day) {
+  if (ready) return cart;
+  const [y,m,d]=day.split("-").map(Number);
+  const start=new Date(Date.UTC(y,m-4,1));
+  start.setUTCDate(Math.min(d,new Date(Date.UTC(y,m-3,0)).getUTCDate()));
+  const since=start.toISOString().slice(0,10);
+  const totals=new Map();
+  for(const order of history){
+    const date=new Date(order.purchased_at).toLocaleDateString("sv-SE",{timeZone:"Asia/Jerusalem"});
+    if(date<since || date>day) continue;
+    for(const row of order.items||[]){
+      if(!row.product_id || !Number.isFinite(row.unit_price) || row.unit_price<0 || !(row.quantity>0)) continue;
+      const t=totals.get(row.product_id)||{cost:0,count:0};
+      t.cost+=row.unit_price*row.quantity;
+      t.count+=Number(row.quantity);
+      totals.set(row.product_id,t);
+    }
+  }
+  return cart.map(row=>{
+    const product=products.find(p=>p.id===row.product_id);
+    const t=totals.get(row.product_id);
+    const manual=row.unit_price!==product?.price;
+    const estimate=t&&!manual ? round(t.cost/t.count) : row.unit_price;
+    return {...row,estimate:estimate??null};
+  });
+}
