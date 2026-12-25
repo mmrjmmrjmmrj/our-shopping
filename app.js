@@ -194,6 +194,7 @@ async function write(changes) {
     document.body.append($("output"));
     dialog.close();
     dirty = false;
+    if (page === 1 && changes.cart && !changes.purchase) search = "";
     if (changes.purchase && page === 5) {
       ocrText = "";
       go(6);
@@ -261,6 +262,7 @@ function render() {
   }
   if (page === 1) {
     html += `<div class="row">${btn(4, "הוספת מוצרים", "primary", "plus")}${btn(3, money(total) + (unknown.length ? " חלקי" : ""), "", "wallet")}</div>`;
+    html += `<input type="search" aria-label="חיפוש מוצר" placeholder="חיפוש מוצר או הוספת מוצר חדש" value="${esc(search)}"><section id="catalog" aria-live="polite"></section>`;
     if (missing.length)
       html += `<section class="notice"><b>חסרים ברשימה (${missing.length})</b>${missing.map(needRow).join("")}</section>`;
     if (cart.length)
@@ -310,7 +312,7 @@ function render() {
       "<p>להתקנה ב־Android פתחו ב־Chrome ובחרו בתפריט ״הוספה למסך הבית״.</p>" +
       btn("logout", "יציאה", "wide");
   main.innerHTML = html;
-  if (page === 4) drawCatalog();
+  if (page === 4 || page === 1) drawCatalog();
 }
 
 function needRow(n) {
@@ -333,6 +335,16 @@ function drawCatalog() {
         norm(search),
       ),
   );
+  const query = norm(search);
+  if (page === 1 && !query) {
+    $("#catalog").replaceChildren();
+    return;
+  }
+  const exact = p => norm(p.name) === query || p.barcode === query;
+  if (query) rows.sort((a,b) => Number(exact(b)) - Number(exact(a)));
+  const create = query && !rows.some(exact)
+    ? btn("newSearch", "הוספת מוצר חדש ״" + esc(search.trim()) + "״", "wide", "plus")
+    : "";
   $("#catalog").innerHTML =
     rows
       .map((p) => {
@@ -347,11 +359,17 @@ function drawCatalog() {
             [/ניק/, "spray-can"],
           ].find(([r]) => r.test(p.category))?.[1] || "package";
         const q = data.cart.find((c) => c.product_id === p.id)?.quantity;
+        if (page === 1) {
+          const label = q ? `ברשימה: ${q} · הוספת יחידה` : "הוספה לרשימה";
+          return `<article>${btn("add:" + p.id, `<div>${esc(p.name)} ${esc(p.brand)}<small>${esc(p.category)} · ${money(p.price)}</small><small>${label}</small></div>`, "plain grow", "plus")}</article>`;
+        }
         return `<article>${p.photo?.startsWith("data:image/jpeg;base64,") ? `<img src="${esc(p.photo)}" alt="">` : `<i>${icons[icon]}</i>`}${btn("product:" + p.id, `<div>${esc(p.name)} ${esc(p.brand)}<small>${esc(p.category)} · ${money(p.price)} / ${esc(p.unit)}</small></div>`, "plain grow")}${btn("add:" + p.id, q ? String(q) : "<span>הוספה</span>", "", "plus")}${trashButton(p, true)}</article>`;
       })
       .join("") || "<p>אין מוצרים מתאימים</p>";
+  $("#catalog").insertAdjacentHTML("afterbegin", create);
+
 }
-function add(p, n) {
+function add(p, n, creating = false) {
   const old = data.cart.find((c) =>
     p ? c.product_id === p.id : norm(c.name) === norm(n.name),
   );
@@ -373,7 +391,7 @@ function add(p, n) {
         estimate: p?.price ?? null,
         bought: false,
       };
-  return write({ cart: [c] });
+  return write(creating ? {products:[p], cart:[c]} : {cart:[c]});
 }
 async function photo(file, old) {
   if (!file?.size) return old;
@@ -413,6 +431,11 @@ function product(p = {}) {
         photo: await photo(f.photo, p.photo),
       };
       if (p.price !== x.price) x.price_date = x.price == null ? null : today();
+      if (!p.id && page === 1) {
+        const existing = data.products.find(y => !y.archived &&
+          norm(y.name) === norm(x.name) && norm(y.brand || "") === norm(x.brand));
+        return existing ? add(existing) : add(x, null, true);
+      }
       await write({ products: [x] });
     },
   );
@@ -688,6 +711,8 @@ document.onclick = async (e) => {
       document.body.append($("output"));
       dialog.close();
       return refresh();
+    case "newSearch":
+      return product({name: /^\d+$/.test(search.trim()) ? "" : search.trim()});
     case "product":
       return product(p);
     case "archive":

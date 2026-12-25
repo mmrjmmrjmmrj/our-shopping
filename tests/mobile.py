@@ -48,7 +48,21 @@ with sync_playwright() as w:
  def save():
   p.click('footer .primary')
   p.wait_for_selector('dialog',state='hidden')
- click('4');click('product');fill('name','חלב');fill('price','6.5');save()
+ click('1')
+ p.fill('input[type=search]','חלב')
+ click('newSearch')
+ assert p.input_value('dialog [name=name]')=='חלב'
+ fill('price','6.5');save()
+ p.click('[data-do^="remove:"]')
+ p.wait_for_selector('article',state='hidden')
+ p.fill('input[type=search]','חלב')
+ assert not p.locator('[data-do=newSearch]').count()
+ p.click('#catalog [data-do^="add:"]')
+ p.wait_for_selector('[data-do^="remove:"]')
+ assert len(state['products'])==1 and len(state['cart'])==1
+ p.click('[data-do^="remove:"]')
+ p.wait_for_selector('article',state='hidden')
+ click('4')
  p.wait_for_selector('article')
  click('2');click('need');fill('name','חלב');save()
  p.wait_for_selector('article')
