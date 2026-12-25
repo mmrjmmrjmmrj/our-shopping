@@ -317,8 +317,13 @@ function needRow(n) {
   const listed = data.cart.some((c) => matches(c, n));
   return `<article><div><b>${esc(n.name)} × ${n.quantity}</b><small>${esc(n.note)} · ${new Date(n.created_at).toLocaleDateString("he")}</small></div>${listed ? "ברשימה" : btn("include:" + n.id, "הוספה")}${page === 2 ? btn("resolve:" + n.id, "<span>הסרה</span>", "plain", "trash-2") : ""}</article>`;
 }
+function trashButton(item, catalog = false) {
+  const action = catalog ? "archive:" : "remove:";
+  const label = catalog ? "הסרה מהמאגר" : "מחיקה מהרשימה";
+  return btn(action + item.id, `<span>${label} של ${esc(item.name)}</span>`, "trash", "trash-2");
+}
 function cartRow(x, shop) {
-  return `<article>${btn("item:" + x.id, `<div>${esc(x.name)}<small>${x.quantity} × ${money(x.unit_price)}</small></div>`, "plain grow")}${shop ? btn("toggle:" + x.id, x.bought ? "ביטול" : "נרכש", x.bought ? "" : "primary", x.bought ? "undo-2" : "check") : btn("item:" + x.id, "עריכה")}</article>`;
+  return `<article>${btn("item:" + x.id, `<div>${esc(x.name)}<small>${x.quantity} × ${money(x.unit_price)}</small></div>`, "plain grow")}${shop ? btn("toggle:" + x.id, x.bought ? "ביטול" : "נרכש", x.bought ? "" : "primary", x.bought ? "undo-2" : "check") : btn("item:" + x.id, "עריכה")}${page === 1 ? trashButton(x) : ""}</article>`;
 }
 function drawCatalog() {
   let rows = data.products.filter(
@@ -342,7 +347,7 @@ function drawCatalog() {
             [/ניק/, "spray-can"],
           ].find(([r]) => r.test(p.category))?.[1] || "package";
         const q = data.cart.find((c) => c.product_id === p.id)?.quantity;
-        return `<article>${p.photo?.startsWith("data:image/jpeg;base64,") ? `<img src="${esc(p.photo)}" alt="">` : `<i>${icons[icon]}</i>`}${btn("product:" + p.id, `<div>${esc(p.name)} ${esc(p.brand)}<small>${esc(p.category)} · ${money(p.price)} / ${esc(p.unit)}</small></div>`, "plain grow")}${btn("add:" + p.id, q ? String(q) : "<span>הוספה</span>", "", "plus")}</article>`;
+        return `<article>${p.photo?.startsWith("data:image/jpeg;base64,") ? `<img src="${esc(p.photo)}" alt="">` : `<i>${icons[icon]}</i>`}${btn("product:" + p.id, `<div>${esc(p.name)} ${esc(p.brand)}<small>${esc(p.category)} · ${money(p.price)} / ${esc(p.unit)}</small></div>`, "plain grow")}${btn("add:" + p.id, q ? String(q) : "<span>הוספה</span>", "", "plus")}${trashButton(p, true)}</article>`;
       })
       .join("") || "<p>אין מוצרים מתאימים</p>";
 }
@@ -686,7 +691,7 @@ document.onclick = async (e) => {
     case "product":
       return product(p);
     case "archive":
-      if (confirm("להסיר מהמאגר ולשמור היסטוריה?"))
+      if (confirm(`להסיר את ״${p.name}״ מהמאגר? היסטוריית הקניות תישמר.`))
         write({ products: [{ ...p, archived: true }] });
       break;
     case "add":

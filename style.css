@@ -385,3 +385,16 @@ summary {
   }
 }
 #install[hidden] { display: none; }
+article .trash {
+  flex: 0 0 48px;
+  padding: 0;
+  color: #ae372a;
+  background: transparent;
+}
+article .trash:active {
+  background: #ffe5db;
+}
+@media (max-width: 390px) {
+  article:has(.trash) { padding-inline: 6px; gap: 3px; }
+  article:has(.trash) button:not(.grow) { padding-inline: 6px; }
+}
