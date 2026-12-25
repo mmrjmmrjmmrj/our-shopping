@@ -1,12 +1,35 @@
+import { saveLocal, loadLocal, clearLocal, applyChange } from "./offline.js";
+import { speechList, storePrices, frequent } from "./logic.js";
 import { createClient } from "./client.js";
 import icons from "./icons.js";
-import { projectedCart, listEntries, sum, cash, norm, matches, parse, round } from "./logic.js";
+import {
+  projectedCart,
+  listEntries,
+  sum,
+  cash,
+  norm,
+  matches,
+  parse,
+  round,
+} from "./logic.js";
+const authStorage = {
+  getItem: (k) => localStorage.getItem(k) ?? sessionStorage.getItem(k),
+  setItem(k, v) {
+    const keep = localStorage.shoppingRemember === "yes";
+    (keep ? sessionStorage : localStorage).removeItem(k);
+    (keep ? localStorage : sessionStorage).setItem(k, v);
+  },
+  removeItem(k) {
+    localStorage.removeItem(k);
+    sessionStorage.removeItem(k);
+  },
+};
 const api = createClient(
   "https://hyablqkuhyypscimpnbe.supabase.co",
   "sb_publishable_lQ1uv2uyK15JTXLg_7FgjA_Ns00TX70",
   {
     auth: {
-      storage: sessionStorage,
+      storage: authStorage,
       storageKey: "our-family",
       detectSessionInUrl: false,
     },
@@ -85,10 +108,245 @@ function note(t) {
   $("output").textContent = t;
   timer = setTimeout(() => ($("output").textContent = ""), 5500);
 }
+let pending = [],
+  conflict = false,
+  writingLocal = Promise.resolve(),
+  forceRead = false;
+const uid = () => session?.user?.id;
+async function persist(snapshot = data, queue = pending) {
+  if (!uid()) return false;
+  const user = uid();
+  const saving = writingLocal.then(() =>
+    saveLocal(user, { data: snapshot, pending: [...queue] }),
+  );
+  writingLocal = saving.catch(() => {});
+  try {
+    await saving;
+    return true;
+  } catch {
+    note("אין מקום לשמירה מקומית. בדקו את אחסון הדפדפן");
+    return false;
+  }
+}
+async function queueChange(changes) {
+  const next = applyChange(data, changes),
+    queue = [...pending, { ver: data.revision, changes }];
+  if (!(await persist(next, queue))) return false;
+  pending = queue;
+  data = next;
+  return true;
+}
+async function flush() {
+  if (!pending.length) return true;
+  if (conflict || !navigator.onLine) {
+    connection(false);
+    return false;
+  }
+  while (pending.length) {
+    const { error } = await api.rpc("shop_write", pending[0]);
+    if (error) {
+      if (error.code === "PGRST301" || error.code === "42501") {
+        await logout();
+        return false;
+      }
+      if (error.code) conflict = true;
+      connection(false);
+      return false;
+    }
+    pending.shift();
+    await persist();
+  }
+  forceRead = true;
+  return true;
+}
+async function discardLocal() {
+  if (
+    !confirm(
+      "האם להחליף את העותק המקומי בגרסת המשפחה? שינויים שלא סונכרנו יאבדו. מומלץ להוריד גיבוי תחילה.",
+    )
+  )
+    return;
+  const { data: remote, error } = await api.rpc("shop_read");
+  if (error || !remote) return note("אין חיבור. השינויים נשמרו במכשיר");
+  pending = [];
+  conflict = false;
+  data = remote;
+  await persist();
+  connection(true);
+  render();
+}
+let recognition, undoChange, undoTimer;
+function dictate() {
+  if (recognition) {
+    recognition.stop();
+    return;
+  }
+  const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!Speech)
+    return note("השתמשו במיקרופון של המקלדת. הדפדפן אינו תומך בהכתבה ישירה");
+  if (
+    !sessionStorage.voiceOK &&
+    !confirm(
+      "הדפדפן עשוי לשלוח קול לשירות זיהוי הדיבור שלו. האפליקציה אינה שומרת שמע. להתחיל הכתבה?",
+    )
+  )
+    return;
+  sessionStorage.voiceOK = "1";
+  const dest = page,
+    rec = new Speech();
+  recognition = rec;
+  rec.lang = "he-IL";
+  rec.continuous = true;
+  rec.interimResults = false;
+  const paint = () => {
+    const b = $('[data-do="voice"]');
+    if (b) b.textContent = recognition ? "עצירת הכתבה" : "🎙 הכתבה בעברית";
+  };
+  rec.onresult = (e) => {
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      if (!e.results[i].isFinal) continue;
+      const line = speechList(e.results[i][0].transcript, data.products);
+      drafts[dest] = [drafts[dest], line].filter(Boolean).join("\n");
+    }
+    if (page === dest && $("#quick")) {
+      $("#quick").value = drafts[dest];
+      previewList();
+    }
+  };
+  rec.onerror = (e) =>
+    note(
+      e.error === "not-allowed"
+        ? "יש לאפשר גישה למיקרופון"
+        : "ההכתבה נעצרה. בדקו חיבור או השתמשו במקלדת",
+    );
+  rec.onend = () => {
+    recognition = null;
+    paint();
+  };
+  try {
+    rec.start();
+    paint();
+  } catch {
+    rec.onend();
+    note("לא ניתן להתחיל הכתבה");
+  }
+}
+function liveBudget(cart) {
+  const done = cart.filter((x) => x.bought),
+    remaining = cart.filter((x) => !x.bought);
+  const spent = sum(done),
+    left = expected(remaining),
+    forecast = round(spent + left),
+    budget = data.budget;
+  const partial =
+    done.some((x) => x.unit_price == null) ||
+    remaining.some((x) => x.estimate == null);
+  return `<section class="live ${budget != null && forecast > budget ? "over" : ""}">
+ <div>בעגלה <b>${money(spent)}</b> · נותר לקנות <b>${money(left)}</b></div>
+ <small>צפי ${money(forecast)} ${partial ? "• חלקי, חסרים מחירים" : ""}</small>
+ ${budget != null ? `<progress max="${Math.max(budget, 1)}" value="${spent}"></progress><b>${forecast > budget ? "חריגה צפויה" : "יתרה צפויה"} ${money(Math.abs(budget - forecast))}</b> מתוך ${money(budget)}` : ""}
+ ${btn("budget", budget == null ? "קביעת תקציב" : "שינוי תקציב", "compact")}</section>`;
+}
+function categories(cart) {
+  const order = data.route || [];
+  const rank = (x) => (order.includes(x) ? order.indexOf(x) : Infinity);
+  return [...new Set(cart.map((x) => x.category))].sort(
+    (a, b) => rank(a) - rank(b),
+  );
+}
+function editRoute() {
+  const all = categories([
+    ...data.cart,
+    ...data.products.filter((p) => !p.archived),
+  ]);
+  modal(
+    "סדר המעברים",
+    '<p>הזיזו קטגוריות לפי מסלול הקנייה. הסדר משותף לשני המכשירים.</p><div id="route"></div>',
+    () => write({ route: all }),
+  );
+  function draw() {
+    const el = $("#route");
+    el.innerHTML = all
+      .map(
+        (x, i) =>
+          `<article><div>${esc(x || "כללי")}</div><button type="button" data-shift="-1" data-index="${i}" aria-label="למעלה">↑</button><button type="button" data-shift="1" data-index="${i}" aria-label="למטה">↓</button></article>`,
+      )
+      .join("");
+    el.onclick = (e) => {
+      const i = +e.target.dataset.index,
+        j = i + Number(e.target.dataset.shift);
+      if (j >= 0 && j < all.length) {
+        [all[i], all[j]] = [all[j], all[i]];
+        draw();
+      }
+    };
+  }
+  draw();
+}
+function recommendations() {
+  const rows = frequent(data, Date.now());
+  return rows.length
+    ? `<details open><summary>אולי הגיע הזמן לקנות שוב</summary>${rows.map((p) => btn("add:" + p.id, esc(p.name), "wide", "plus")).join("")}</details>`
+    : "";
+}
+function compareStores(rows) {
+  const groups = storePrices(rows);
+  return `<details><summary>השוואת מחירים בין חנויות</summary><small>מחיר אחרון ליחידה מכל חנות לפי קניות שאושרו</small>${groups.map((group) => `<h3>${esc(group[0].name)}</h3>${group.map((x, i) => `<p>${esc(x.store)} · ${money(x.price)} · ${new Date(x.date).toLocaleDateString("he")}${!i && group.length > 1 ? " · הזול ביותר" : ""}</p>`).join("")}`).join("") || "<p>כדי להתחיל השוואה, שמרו קניות עם שם חנות ומחירי מוצרים.</p>"}</details>`;
+}
+function cashReport(rows) {
+  const withdrawn = rows.reduce((s, r) => s + (r.withdrawn ?? 0), 0),
+    paid = rows.reduce((s, r) => s + (r.cash_paid ?? 0), 0);
+  return `<details><summary>מזומן החודש</summary><p>משיכות ${money(withdrawn)} · תשלומים ${money(paid)} · הפרש ${money(withdrawn - paid)}</p><small>לפי הנתונים שהוזנו בלבד</small></details>`;
+}
+function undoOffer(change) {
+  undoChange = change;
+  const el = $("#undo");
+  el.hidden = false;
+  clearTimeout(undoTimer);
+  undoTimer = setTimeout(() => {
+    el.hidden = true;
+    undoChange = null;
+  }, 9000);
+}
+async function undoLast() {
+  if (!undoChange) return;
+  const old = undoChange.cart?.[0];
+  if (
+    old &&
+    data.cart.some((x) =>
+      old.product_id
+        ? x.product_id === old.product_id
+        : norm(x.name) === norm(old.name),
+    )
+  )
+    return note("המוצר כבר ברשימה");
+  if (undoChange.products) {
+    const current = by(data.products, undoChange.products[0].id);
+    if (!current?.archived) return note("המוצר כבר פעיל");
+    undoChange.products = [{ ...current, archived: false }];
+  }
+  return write(undoChange, () => {
+    $("#undo").hidden = true;
+    undoChange = null;
+  });
+}
+
 function connection(ok) {
+  if (conflict) {
+    $("aside").innerHTML =
+      "יש התנגשות עם גרסת השרת. העותק המקומי נשמר. " +
+      btn("backup", "גיבוי מקומי") +
+      btn("discard", "חזרה לגרסת המשפחה");
+    return;
+  }
+  if (pending.length) {
+    $("aside").textContent = "ממתינים לסנכרון במכשיר: " + pending.length;
+    return;
+  }
+
   $("aside").textContent = ok
     ? ""
-    : "אין חיבור לשרת • השמירה מושהית. השאירו את המסך פתוח ונסו שוב.";
+    : "אין חיבור לשרת • שינויים יישמרו במכשיר עד לחזרת החיבור";
 }
 function brand() {
   document.documentElement.style.setProperty(
@@ -100,11 +358,16 @@ function brand() {
     `<img src="${prefs.icon?.startsWith("data:image/jpeg;base64,") ? esc(prefs.icon) : "basket.svg"}" alt=""><b>${esc(document.title)}</b>` +
     (data ? btn("7", "<span>הגדרות</span>", "plain", "settings") : "");
 }
+if (
+  location.hash.includes("access_token=") ||
+  location.hash.includes("error_description=")
+)
+  history.replaceState(null, "", location.pathname);
 function login() {
   brand();
   main.innerHTML = `<section class="welcome"><img src="basket.svg" alt=""><h1>ברוכים הבאים</h1><p>רשימה אחת לכל המשפחה</p></section>
  <form class="panel">${field("email", "דוא״ל משפחתי", "", "email", 'required autocomplete="email"')}${field("password", "סיסמה", "", "password", 'required minlength="8" autocomplete="current-password"')}
- <button class="primary">כניסה</button>${btn("register", "הרשמה ראשונה", "wide")}
+ <label class="remember"><input type="checkbox" id="remember" ${localStorage.shoppingRemember === "yes" ? "checked" : ""}> זכור אותי במכשיר הפרטי הזה</label><button class="primary">כניסה</button>${btn("register", "הרשמה ראשונה", "wide")}
  <small>הגישה מוגבלת לשתי הכתובות המשפחתיות. בהרשמה יש לאשר את הקישור בדוא״ל ואז לחזור לכאן לכניסה.</small></form>`;
   $("form").onsubmit = (e) => {
     e.preventDefault();
@@ -115,11 +378,12 @@ async function auth(register) {
   if (busy || !$("form").reportValidity()) return;
   busy = true;
   try {
+    localStorage.shoppingRemember = $("#remember").checked ? "yes" : "no";
     const creds = Object.fromEntries(new FormData($("form")));
     const { data: r, error } = register
       ? await api.auth.signUp({
           ...creds,
-          options: { emailRedirectTo: location.href.split("#")[0] },
+          options: { emailRedirectTo: new URL("./", location.href).href },
         })
       : await api.auth.signInWithPassword(creds);
     if (error)
@@ -130,16 +394,36 @@ async function auth(register) {
       );
     if (!r.session) return note("בדקו את הדוא״ל לאישור ההרשמה");
     session = r.session;
+    await restore();
   } finally {
     busy = false;
   }
   await refresh();
 }
+async function restore(fallback = false) {
+  try {
+    const saved = await loadLocal(uid());
+    if (saved && (saved.pending.length || !navigator.onLine || fallback)) {
+      data = saved.data;
+      pending = saved.pending;
+      render();
+      connection(false);
+    }
+  } catch {
+    note("לא ניתן לטעון את העותק המקומי");
+  }
+}
 async function refresh() {
   if (!session || reading || busy || dialog.open || document.hidden) return;
   reading = true;
   try {
-    if (data) {
+    if (!(await flush())) return;
+    if (!navigator.onLine) {
+      connection(false);
+      if (!data) main.textContent = "להפעלה ראשונה נדרש חיבור לרשת";
+      return;
+    }
+    if (data && !forceRead) {
       const result = await api.from("trip").select("revision").single();
       if (!result.error && result.data.revision === data.revision) {
         connection(true);
@@ -149,37 +433,55 @@ async function refresh() {
     const { data: d, error } = await api.rpc("shop_read");
     if (error) {
       if (error.code === "PGRST301" || error.code === "42501") return logout();
+      if (!data && !error.code) await restore(true);
       connection(false);
       return;
     }
     if (!d) return logout();
     connection(true);
-    if (!dialog.open && !busy && data?.revision !== d.revision) {
+    if (
+      !dialog.open &&
+      !busy &&
+      !pending.length &&
+      (forceRead || data?.revision !== d.revision)
+    ) {
+      for (const c of d.cart)
+        if (c.unit_price == null)
+          c.unit_price = by(d.products, c.product_id)?.price ?? null;
+      forceRead = false;
       data = d;
       render();
+      await persist();
     }
   } finally {
     reading = false;
   }
 }
-function logout() {
-  sessionStorage.removeItem("our-family");
-  sessionStorage.removeItem("our-family-user");
+async function logout() {
+  recognition?.abort();
+  await writingLocal;
+  if (!pending.length && uid()) await clearLocal(uid()).catch(() => {});
+  authStorage.removeItem("our-family");
+  authStorage.removeItem("our-family-user");
   location.replace(location.pathname);
 }
 async function write(changes, onSaved) {
   if (busy) return;
-  if (!navigator.onLine) {
-    connection(false);
-    return note("אין חיבור. השאירו את הטופס פתוח ונסו שוב בחיבור לרשת");
-  }
+  if (conflict) return note("תחילה יש לפתור את התנגשות הסנכרון");
+  if (reading && pending.length) return note("הסנכרון בעיצומו, נסו שוב");
   busy = true;
   try {
-    let { error } = await api.rpc("shop_write", {
-      ver: dialog.open ? version : data.revision,
-      changes,
-    });
-    if (error) {
+    const offline = !navigator.onLine || pending.length > 0;
+    const { error } = offline
+      ? {}
+      : await api.rpc("shop_write", {
+          ver: dialog.open ? version : data.revision,
+          changes,
+        });
+    const queued = offline || !!(error && !error.code);
+    if (queued) {
+      if (!(await queueChange(changes))) return;
+    } else if (error) {
       if (error.message === "stale") {
         note("הרשימה השתנתה במכשיר אחר. סגרו ופתחו מחדש כדי לעדכן");
         return;
@@ -200,7 +502,11 @@ async function write(changes, onSaved) {
       ocrText = "";
       go(6);
     }
-    note("נשמר בהצלחה");
+    if (queued) {
+      render();
+      connection(false);
+    } else forceRead = true;
+    note(queued ? "נשמר במכשיר וממתין לסנכרון" : "נשמר בהצלחה");
   } finally {
     busy = false;
     await refresh();
@@ -219,6 +525,7 @@ function modal(title, body, fn, label = "שמירה") {
 }
 const by = (list, key) => list.find((x) => x.id === key);
 function go(n) {
+  recognition?.stop();
   page = n;
   search = "";
   render();
@@ -227,7 +534,7 @@ function go(n) {
 function render() {
   brand();
   const { products, needs, history, ready } = data;
-  const cart=planned();
+  const cart = planned();
   const active = cart.filter((c) => !c.bought),
     done = cart.filter((c) => c.bought),
     missing = needs.filter((n) => !cart.some((c) => matches(c, n))),
@@ -263,23 +570,25 @@ function render() {
       `<h2>מה עושים היום?</h2><div class="grid">${[1, 2, 3, 4, 5, 6].map((i) => btn(i, `<b>${titles[i]}</b><small>${subs[i]}</small>`, "tile", symbols[i])).join("")}</div>`;
   }
   if (page === 1) {
-    if(cart.length) {
-      html+=`<section class="trip"><b>עלות משוערת${unknown.length?" חלקית":""} · ${money(total)}</b>
-        <small>${ready?"סמנו ריבוע כדי להעביר לעגלה. לחיצה נוספת תחזיר לרשימה.":estimateInfo}</small>
-        ${unknown.length?`<small>ללא מחיר: ${unknown.length}</small>`:""}
-        ${btn("ready",ready?"חזרה לעריכה":"הרשימה מוכנה · התחלת קנייה",ready?"wide":"primary wide")}
-        ${btn("print","הדפסה או שמירה כ־PDF","wide")}</section>`;
+    if (ready) html += liveBudget(cart);
+    if (cart.length) {
+      html += `<section class="trip"><b>עלות משוערת${unknown.length ? " חלקית" : ""} · ${money(total)}</b>
+        <small>${ready ? "סמנו ריבוע כדי להעביר לעגלה. לחיצה נוספת תחזיר לרשימה." : estimateInfo}</small>
+        ${unknown.length ? `<small>ללא מחיר: ${unknown.length}</small>` : ""}
+        ${btn("ready", ready ? "חזרה לעריכה" : "הרשימה מוכנה · התחלת קנייה", ready ? "wide" : "primary wide")}
+        ${btn("print", "הדפסה או שמירה כ־PDF", "wide")}</section>`;
     }
-    if(!ready){
-    html += `<div class="row">${btn(4, "הוספת מוצרים", "primary", "plus")}${btn(3, money(total) + (unknown.length ? " חלקי" : ""), "", "wallet")}</div>`;
-    html += `<input type="search" aria-label="חיפוש מוצר" placeholder="חיפוש מוצר או הוספת מוצר חדש" value="${esc(search)}"><section id="catalog" aria-live="polite"></section>`;
-    html += quickBox();
+    if (!ready) {
+      html += recommendations() + btn("route", "סדר המעברים", "wide");
+      html += `<div class="row">${btn(4, "הוספת מוצרים", "primary", "plus")}${btn(3, money(total) + (unknown.length ? " חלקי" : ""), "", "wallet")}</div>`;
+      html += `<input type="search" aria-label="חיפוש מוצר" placeholder="חיפוש מוצר או הוספת מוצר חדש" value="${esc(search)}"><section id="catalog" aria-live="polite"></section>`;
+      html += quickBox();
     }
     if (missing.length)
       html += `<section class="notice"><b>חסרים ברשימה (${missing.length})</b>${missing.map(needRow).join("")}</section>`;
     if (cart.length)
       html += `<progress max="${cart.length}" value="${done.length}"></progress><small>${done.length} מתוך ${cart.length} בעגלה</small>`;
-    for (let cat of new Set(active.map((x) => x.category)))
+    for (let cat of categories(active))
       html +=
         `<h3>${esc(cat || "כללי")}</h3>` +
         active
@@ -289,9 +598,9 @@ function render() {
     if (!active.length)
       html += `<p>${done.length ? "כל המוצרים בעגלה" : "הרשימה ריקה. בחרו מוצרים מהמאגר."}</p>`;
     if (done.length)
-      html += `<section id="taken"><h3>בעגלה · ${done.length} · ${money(expected(done))}${done.some(x=>x.estimate==null)?" (חלקי)":""}</h3>${done.map(x=>cartRow(x,true)).join("")}</section>`;
-    if(cart.length) html+=paperList(cart);
-    if(ready&&!cart.length) html+=btn("ready","חזרה לעריכה","wide");
+      html += `<section id="taken"><h3>בעגלה · ${done.length} · ${money(sum(done))}${done.some((x) => x.unit_price == null) ? " (חלקי)" : ""}</h3>${done.map((x) => cartRow(x, true)).join("")}</section>`;
+    if (cart.length) html += paperList(cart);
+    if (ready && !cart.length) html += btn("ready", "חזרה לעריכה", "wide");
     if (done.length)
       html += btn("finish", "סיום קנייה", "primary wide", "check");
   }
@@ -302,7 +611,9 @@ function render() {
       (needs.map(needRow).join("") || "<p>אין חוסרים פתוחים</p>");
   if (page === 3)
     html +=
-      summary + `<p>${estimateInfo}</p>` +
+      summary +
+      liveBudget(cart) +
+      `<p>${estimateInfo}</p>` +
       `<section class="panel">${number("reserve", "רזרבה באחוזים", reserve, true)}<h3>משיכה מומלצת • בכפולות של 50 ₪</h3><strong id="cash">${money(cash(total, reserve))}</strong></section>` +
       (unknown.length
         ? "<h3>לא נכללו בחישוב</h3>" +
@@ -316,6 +627,7 @@ function render() {
   if (page === 6) html += dashboard(history);
   if (page === 7)
     html +=
+      btn("route", "סדר המעברים", "wide") +
       btn("style", "התאמה אישית", "wide") +
       btn("backup", "הורדת גיבוי JSON", "wide") +
       "<p>להתקנה ב־Android פתחו ב־Chrome ובחרו בתפריט ״הוספה למסך הבית״.</p>" +
@@ -326,8 +638,8 @@ function render() {
   if ($("#quick")) {
     previewList();
     if (typing) {
-      $("#quick").focus({preventScroll:true});
-      $("#quick").setSelectionRange(pos,pos);
+      $("#quick").focus({ preventScroll: true });
+      $("#quick").setSelectionRange(pos, pos);
     }
   }
   if ($("#catalog")) drawCatalog();
@@ -340,28 +652,45 @@ function needRow(n) {
 function trashButton(item, catalog = false) {
   const action = catalog ? "archive:" : "remove:";
   const label = catalog ? "הסרה מהמאגר" : "מחיקה מהרשימה";
-  return btn(action + item.id, `<span>${label} של ${esc(item.name)}</span>`, "trash", "trash-2");
+  return btn(
+    action + item.id,
+    `<span>${label} של ${esc(item.name)}</span>`,
+    "trash",
+    "trash-2",
+  );
 }
-const estimateInfo = "אומדן לפי מחיר ממוצע משוקלל בכמות ב־3 החודשים האחרונים. בהיעדר נתונים נלקח מחיר הרשימה. מחיר שהוזן ידנית מקבל עדיפות.";
-const planned = () => projectedCart(data,today());
-const expected = rows => sum(rows.map(x=>({...x, unit_price:x.estimate})));
+const estimateInfo =
+  "אומדן לפי מחיר ממוצע משוקלל בכמות ב־3 החודשים האחרונים. בהיעדר נתונים נלקח מחיר הרשימה. מחיר שהוזן ידנית מקבל עדיפות.";
+const planned = () => projectedCart(data, today());
+const expected = (rows) =>
+  sum(rows.map((x) => ({ ...x, unit_price: x.estimate })));
 function paperList(cart) {
-  const unknown=cart.filter(x=>x.estimate==null).length;
-  const groups=[...new Set(cart.map(x=>x.category))];
+  const unknown = cart.filter((x) => x.estimate == null).length;
+  const groups = categories(cart);
   return `<section id="paper" dir="rtl"><h1>רשימת קניות · ${new Date().toLocaleDateString("he-IL")}</h1>
-    <h2>עלות משוערת${unknown?" חלקית":""} · ${money(expected(cart))}</h2>
-    ${unknown?`<p>מוצרים ללא מחיר שלא נכללו בסכום: ${unknown}</p>`:""}
+    <h2>עלות משוערת${unknown ? " חלקית" : ""} · ${money(expected(cart))}</h2>
+    ${unknown ? `<p>מוצרים ללא מחיר שלא נכללו בסכום: ${unknown}</p>` : ""}
     <p>${estimateInfo}</p>
     <table><thead><tr><th>נלקח</th><th>מוצר</th><th>כמות</th><th>ליחידה</th><th>סה״כ</th></tr></thead>
-    ${groups.map(cat=>`<tbody><tr><th colspan="5">${esc(cat||"כללי")}</th></tr>
-    ${cart.filter(x=>x.category===cat).map(x=>`<tr><td><b>${x.bought?"✓":""}</b></td><td>${esc(x.name)}</td><td>${x.quantity}</td><td>${money(x.estimate)}</td><td>${x.estimate==null?"—":money(expected([x]))}</td></tr>`).join("")}</tbody>`).join("")}
+    ${groups
+      .map(
+        (cat) => `<tbody><tr><th colspan="5">${esc(cat || "כללי")}</th></tr>
+    ${cart
+      .filter((x) => x.category === cat)
+      .map(
+        (x) =>
+          `<tr><td><b>${x.bought ? "✓" : ""}</b></td><td>${esc(x.name)}</td><td>${x.quantity}</td><td>${money(x.estimate)}</td><td>${x.estimate == null ? "—" : money(expected([x]))}</td></tr>`,
+      )
+      .join("")}</tbody>`,
+      )
+      .join("")}
     </table></section>`;
 }
 function cartRow(x, shop) {
-  const label=x.bought?"החזרה לרשימה":"העברה לעגלה";
-  const mark=`<button type="button" data-do="toggle:${x.id}" role="checkbox" aria-checked="${!!x.bought}" aria-label="${label} · ${esc(x.name)}" class="mark"><b>${x.bought?"✓":""}</b></button>`;
-  const details=`<div>${esc(x.name)}<small>${x.quantity} × ${money(x.estimate)}${x.estimate!=null && x.quantity!==1?" = "+money(expected([x])):""}</small>${shop && x.unit_price!==x.estimate ? `<small>מחיר ברשימה: ${money(x.unit_price)}</small>`:""}</div>`;
-  return `<article>${shop?mark:""}${btn("item:"+x.id,details,"plain grow")}${shop?"":btn("item:"+x.id,"עריכה")}${page===1&&!shop?trashButton(x):""}</article>`;
+  const label = x.bought ? "החזרה לרשימה" : "העברה לעגלה";
+  const mark = `<button type="button" data-do="toggle:${x.id}" role="checkbox" aria-checked="${!!x.bought}" aria-label="${label} · ${esc(x.name)}" class="mark"><b>${x.bought ? "✓" : ""}</b></button>`;
+  const details = `<div>${esc(x.name)}<small>${x.quantity} × ${money(x.estimate)}${x.estimate != null && x.quantity !== 1 ? " = " + money(expected([x])) : ""}</small>${shop && x.unit_price !== x.estimate ? `<small>מחיר ברשימה: ${money(x.unit_price)}</small>` : ""}</div>`;
+  return `<article>${shop ? mark : ""}${btn("item:" + x.id, details, "plain grow")}${shop ? btn("shelf:" + x.id, "מחיר", "compact") : btn("item:" + x.id, "עריכה")}${page === 1 && !shop ? trashButton(x) : ""}</article>`;
 }
 function drawCatalog() {
   let rows = data.products.filter(
@@ -376,11 +705,17 @@ function drawCatalog() {
     $("#catalog").replaceChildren();
     return;
   }
-  const exact = p => norm(p.name) === query || p.barcode === query;
-  if (query) rows.sort((a,b) => Number(exact(b)) - Number(exact(a)));
-  const create = query && !rows.some(exact)
-    ? btn("newSearch", "הוספת מוצר חדש ״" + esc(search.trim()) + "״", "wide", "plus")
-    : "";
+  const exact = (p) => norm(p.name) === query || p.barcode === query;
+  if (query) rows.sort((a, b) => Number(exact(b)) - Number(exact(a)));
+  const create =
+    query && !rows.some(exact)
+      ? btn(
+          "newSearch",
+          "הוספת מוצר חדש ״" + esc(search.trim()) + "״",
+          "wide",
+          "plus",
+        )
+      : "";
   $("#catalog").innerHTML =
     rows
       .map((p) => {
@@ -403,63 +738,97 @@ function drawCatalog() {
       })
       .join("") || "<p>אין מוצרים מתאימים</p>";
   $("#catalog").insertAdjacentHTML("afterbegin", create);
-
 }
-const drafts = {1:"",2:""};
+const drafts = { 1: "", 2: "" };
 function quickBox() {
   return `<section class="quick">
     <label for="quick">הוספת כמה מוצרים יחד</label>
+    ${btn("voice", recognition ? "עצירת הכתבה" : "🎙 הכתבה בעברית", "wide")}
     <textarea id="quick" placeholder="למשל 2 חלב, לחם, ביצים" rows="2">${esc(drafts[page])}</textarea>
     <div id="preview" aria-live="polite"></div>
   </section>`;
 }
 function previewList() {
-  const rows = listEntries(drafts[page],data.products);
-  $("#preview").innerHTML = rows.length ? `<small>הפרידו בפסיקים או בשורות. מוצרים חדשים יישמרו במאגר באישור.</small>` +
-    rows.map(({name,quantity,product,suggestions},index) => {
-      const open = page===2 && data.needs.some(n=>norm(n.name)===norm(name));
-      const info = product ? [product.brand,product.category,money(product.price)].filter(Boolean).join(" · ") : "חדש במאגר";
-      return `<div class="entry"><b>${esc(name)} × ${quantity}</b>
-        <small>${esc(info)}${open?" · כבר בחוסרים, יישמר החוסר הקיים":""}</small>
-        ${suggestions.map(p=>btn("pick:"+index+":"+p.id,esc(p.name)+" "+esc(p.brand))).join("")}</div>`;
-    }).join("") +
-    btn("batch",page===1?"אישור והוספה לקנייה":"אישור והוספה לחוסרים","primary wide") +
-    (page===2 ? btn("both","אישור והוספה גם לקנייה","wide") : "") : "";
+  const rows = listEntries(drafts[page], data.products);
+  $("#preview").innerHTML = rows.length
+    ? `<small>הפרידו בפסיקים או בשורות. מוצרים חדשים יישמרו במאגר באישור.</small>` +
+      rows
+        .map(({ name, quantity, product, suggestions }, index) => {
+          const open =
+            page === 2 && data.needs.some((n) => norm(n.name) === norm(name));
+          const info = product
+            ? [product.brand, product.category, money(product.price)]
+                .filter(Boolean)
+                .join(" · ")
+            : "חדש במאגר";
+          return `<div class="entry"><b>${esc(name)} × ${quantity}</b>
+        <small>${esc(info)}${open ? " · כבר בחוסרים, יישמר החוסר הקיים" : ""}</small>
+        ${suggestions.map((p) => btn("pick:" + index + ":" + p.id, esc(p.name) + " " + esc(p.brand))).join("")}</div>`;
+        })
+        .join("") +
+      btn(
+        "batch",
+        page === 1 ? "אישור והוספה לקנייה" : "אישור והוספה לחוסרים",
+        "primary wide",
+      ) +
+      (page === 2 ? btn("both", "אישור והוספה גם לקנייה", "wide") : "")
+    : "";
 }
-function chooseMatch(index,key) {
-  const rows=listEntries(drafts[page],data.products);
-  rows[index].name=by(data.products,key).name;
-  drafts[page]=rows.map(r=>r.quantity+" × "+r.name).join("\n");
-  $("#quick").value=drafts[page];
+function chooseMatch(index, key) {
+  const rows = listEntries(drafts[page], data.products);
+  rows[index].name = by(data.products, key).name;
+  drafts[page] = rows.map((r) => r.quantity + " × " + r.name).join("\n");
+  $("#quick").value = drafts[page];
   previewList();
 }
 async function submitList(both) {
-  const source=page, text=drafts[source];
-  const rows=listEntries(text,data.products);
-  if (!rows.length || rows.some(r=>!Number.isFinite(r.quantity)||r.quantity<=0))
+  const source = page,
+    text = drafts[source];
+  const rows = listEntries(text, data.products);
+  if (
+    !rows.length ||
+    rows.some((r) => !Number.isFinite(r.quantity) || r.quantity <= 0)
+  )
     return note("בדקו את הכמויות ברשימה");
-  const changes={products:[],cart:[],needs:[]};
+  const changes = { products: [], cart: [], needs: [] };
   for (const row of rows) {
-    const {name,quantity}=row;
-    const product=row.product || {id:id(),name,category:"כללי",unit:"יחידה",price:null};
+    const { name, quantity } = row;
+    const product = row.product || {
+      id: id(),
+      name,
+      category: "כללי",
+      unit: "יחידה",
+      price: null,
+    };
     if (!row.product) changes.products.push(product);
-    const need=data.needs.find(n=>norm(n.name)===norm(name));
-    if (source===2 && !need) changes.needs.push({id:id(),name,quantity,note:"",resolved:false,created_at:new Date().toISOString()});
-    if (source===1 || both) {
-      const item=cartItem(product,{name,quantity:both?Math.max(quantity,need?.quantity||0):quantity});
-      const old=by(data.cart,item.id);
-      if (old && source===1) item.quantity=round(old.quantity+quantity);
+    const need = data.needs.find((n) => norm(n.name) === norm(name));
+    if (source === 2 && !need)
+      changes.needs.push({
+        id: id(),
+        name,
+        quantity,
+        note: "",
+        resolved: false,
+        created_at: new Date().toISOString(),
+      });
+    if (source === 1 || both) {
+      const item = cartItem(product, {
+        name,
+        quantity: both ? Math.max(quantity, need?.quantity || 0) : quantity,
+      });
+      const old = by(data.cart, item.id);
+      if (old && source === 1) item.quantity = round(old.quantity + quantity);
       changes.cart.push(item);
     }
   }
   if (!changes.cart.length && !changes.needs.length && !changes.products.length)
     return note("כל המוצרים כבר מופיעים בחוסרים");
-  await write(changes,()=>{
-    if(drafts[source]===text) drafts[source]="";
-    if(both && page===source) go(1);
+  await write(changes, () => {
+    if (drafts[source] === text) drafts[source] = "";
+    if (both && page === source) go(1);
   });
 }
-function cartItem(p,n) {
+function cartItem(p, n) {
   const old = data.cart.find((c) =>
     p ? c.product_id === p.id : norm(c.name) === norm(n.name),
   );
@@ -481,12 +850,13 @@ function cartItem(p,n) {
         estimate: p?.price ?? null,
         bought: false,
       };
-  if(data.ready && !old) return projectedCart({...data,ready:false,cart:[c]},today())[0];
+  if (data.ready && !old)
+    return projectedCart({ ...data, ready: false, cart: [c] }, today())[0];
   return c;
 }
 function add(p, n, creating = false) {
-  const c=cartItem(p,n);
-  return write(creating ? {products:[p], cart:[c]} : {cart:[c]});
+  const c = cartItem(p, n);
+  return write(creating ? { products: [p], cart: [c] } : { cart: [c] });
 }
 async function photo(file, old) {
   if (!file?.size) return old;
@@ -527,11 +897,26 @@ function product(p = {}) {
       };
       if (p.price !== x.price) x.price_date = x.price == null ? null : today();
       if (!p.id && page === 1) {
-        const existing = data.products.find(y => !y.archived &&
-          norm(y.name) === norm(x.name) && norm(y.brand || "") === norm(x.brand));
+        const existing = data.products.find(
+          (y) =>
+            !y.archived &&
+            norm(y.name) === norm(x.name) &&
+            norm(y.brand || "") === norm(x.brand),
+        );
         return existing ? add(existing) : add(x, null, true);
       }
-      await write({ products: [x] });
+      const cart = data.cart
+        .filter(
+          (c) =>
+            c.product_id === x.id &&
+            (c.unit_price == null || (!data.ready && c.unit_price === p.price)),
+        )
+        .map((c) => ({
+          ...c,
+          unit_price: x.price,
+          estimate: data.ready ? c.estimate : x.price,
+        }));
+      await write({ products: [x], cart });
     },
   );
 }
@@ -570,6 +955,8 @@ function dashboard(rows) {
         cats.set(x.category, (cats.get(x.category) || 0) + sum([x]));
   return (
     `<section class="hero"><div>הוצאות החודש<strong>${money(total)}</strong>${recent.length} קניות · ממוצע ${money(recent.length ? total / recent.length : 0)}</div></section>` +
+    cashReport(recent) +
+    compareStores(rows) +
     [...cats]
       .map(
         ([k, v]) =>
@@ -588,7 +975,7 @@ function dashboard(rows) {
     rows
       .map(
         (r) =>
-          `<details><summary>${new Date(r.purchased_at).toLocaleDateString("he")} · ${esc(r.store)} · ${money(r.total)}</summary>${r.estimate != null ? "הערכה " + money(r.estimate) + " · הפרש " + money(r.total - r.estimate) : "אין אומדן מלא"}${(r.items || []).map((x) => `<p>${esc(x.name)} · ${esc(x.quantity)} × ${money(x.unit_price)}</p>`).join("")}</details>`,
+          `<details><summary>${new Date(r.purchased_at).toLocaleDateString("he")} · ${esc(r.store)} · ${money(r.total)}</summary>${r.withdrawn != null || r.cash_paid != null ? `<p>נמשך ${money(r.withdrawn ?? 0)} · שולם במזומן ${money(r.cash_paid ?? 0)} · הפרש ${money((r.withdrawn ?? 0) - (r.cash_paid ?? 0))}</p>` : ""}${r.estimate != null ? "הערכה " + money(r.estimate) + " · הפרש " + money(r.total - r.estimate) : "אין אומדן מלא"}${(r.items || []).map((x) => `<p>${esc(x.name)} · ${esc(x.quantity)} × ${money(x.unit_price)}</p>`).join("")}</details>`,
       )
       .join("") +
     btn("backup", "הורדת גיבוי", "wide")
@@ -630,8 +1017,13 @@ function review(trip) {
           : (parsed.total ?? (rows.length ? sum(rows) : "")),
         true,
       ) +
+      number("withdrawn", "נמשך במזומן (אופציונלי)", "") +
+      number("cash_paid", "שולם במזומן (אופציונלי)", "") +
+      '<p id="balance"></p>' +
       "<small>האישור יעדכן מחירים במאגר למוצרים תואמים ויסגור חוסרים שנרכשו.</small>",
     (f) => {
+      if (+f.cash_paid > +f.total)
+        return note("התשלום במזומן גבוה מסכום הקנייה");
       const products = new Map();
       const items = [...dialog.querySelectorAll("fieldset")].map((el, i) => {
         const name = el.elements.name.value.trim(),
@@ -691,6 +1083,8 @@ function review(trip) {
         purchase: {
           id: id(),
           store: f.store,
+          withdrawn: price(f.withdrawn),
+          cash_paid: price(f.cash_paid),
           total: +f.total,
           purchased_at: new Date(f.date + "T12:00:00").toISOString(),
           receipt,
@@ -762,9 +1156,14 @@ dialog.onclose = () => {
 document.oninput = (e) => {
   if (dialog.open) dirty = true;
   const el = e.target;
-  if (el.id==="quick") {
-    drafts[page]=el.value;
+  if (el.id === "quick") {
+    drafts[page] = el.value;
     return previewList();
+  }
+  if (["withdrawn", "cash_paid"].includes(el.name)) {
+    const f = el.form.elements;
+    $("#balance").textContent =
+      "הפרש מזומן " + money(+f.withdrawn.value - f.cash_paid.value);
   }
   if (el.type === "search") {
     search = el.value;
@@ -796,6 +1195,10 @@ document.onchange = async (e) => {
 document.onclick = async (e) => {
   const act = e.target.closest("[data-do]")?.dataset.do;
   if (!act || busy) return;
+  if (recognition && act !== "voice") {
+    recognition.stop();
+    return note("ההכתבה הסתיימה. בדקו את הרשימה ולחצו שוב");
+  }
   if (act === "register") return auth(true);
   if (!data) return;
   if (!isNaN(act)) return go(+act);
@@ -804,22 +1207,61 @@ document.onclick = async (e) => {
     n = by(data.needs, k),
     c = by(data.cart, k);
   switch (a) {
+    case "discard":
+      return discardLocal();
+    case "undo":
+      return undoLast();
+    case "voice":
+      return dictate();
+    case "route":
+      return editRoute();
+    case "budget":
+      return modal(
+        "תקציב משותף",
+        number("budget", "תקציב לקנייה • השאירו ריק לביטול", data.budget),
+        (f) => write({ budget: price(f.budget) }),
+      );
+    case "shelf":
+      return modal(
+        "מחיר מדף · " + esc(c.name),
+        number("unit_price", "מחיר ליחידה", c.unit_price, true) +
+          number("quantity", "כמות", c.quantity, true),
+        (f) =>
+          write({
+            cart: [
+              {
+                ...c,
+                unit_price: +f.unit_price,
+                quantity: +f.quantity,
+                bought: true,
+              },
+            ],
+          }),
+        "עדכון בעגלה",
+      );
     case "logout":
       return logout();
     case "close":
       document.body.append($("output"));
       dialog.close();
       return refresh();
-    case "pick": return chooseMatch(+k,act.split(":")[2]);
-    case "batch": return submitList(false);
-    case "both": return submitList(true);
+    case "pick":
+      return chooseMatch(+k, act.split(":")[2]);
+    case "batch":
+      return submitList(false);
+    case "both":
+      return submitList(true);
     case "newSearch":
-      return product({name: /^\d+$/.test(search.trim()) ? "" : search.trim()});
+      return product({
+        name: /^\d+$/.test(search.trim()) ? "" : search.trim(),
+      });
     case "product":
       return product(p);
     case "archive":
       if (confirm(`להסיר את ״${p.name}״ מהמאגר? היסטוריית הקניות תישמר.`))
-        write({ products: [{ ...p, archived: true }] });
+        write({ products: [{ ...p, archived: true }] }, () =>
+          undoOffer({ products: [p] }),
+        );
       break;
     case "add":
       return add(p);
@@ -829,7 +1271,9 @@ document.onclick = async (e) => {
         n,
       );
     case "resolve":
-      return write({ needs: [{ ...n, resolved: true }] });
+      return write({ needs: [{ ...n, resolved: true }] }, () =>
+        undoOffer({ needs: [n] }),
+      );
     case "need":
       return modal(
         "חוסר חדש",
@@ -845,13 +1289,17 @@ document.onclick = async (e) => {
     case "print":
       return window.print();
     case "ready":
-      return write(data.ready ? {ready:false} : {ready:true,cart:planned()});
+      return write(
+        data.ready ? { ready: false } : { ready: true, cart: planned() },
+      );
     case "item":
       return item(c);
     case "toggle":
       return write({ cart: [{ ...c, bought: !c.bought }] });
     case "remove":
-      return write({ cart: [{ ...c, remove: true }] });
+      return write({ cart: [{ ...c, remove: true }] }, () =>
+        undoOffer({ cart: [c] }),
+      );
     case "finish":
       return review(true);
     case "review":
@@ -900,30 +1348,40 @@ document.onclick = async (e) => {
     }
   }
 };
+document.body.insertAdjacentHTML(
+  "beforeend",
+  '<button hidden id="undo" data-do="undo">ביטול מחיקה ↶</button>',
+);
 const installButton = document.getElementById("install");
-if (installButton) window.addEventListener("beforeinstallprompt", event => {
-  if (matchMedia("(display-mode: standalone)").matches) return;
-  event.preventDefault();
-  installButton.hidden = false;
-  installButton.onclick = async () => {
+if (installButton)
+  window.addEventListener("beforeinstallprompt", (event) => {
+    if (matchMedia("(display-mode: standalone)").matches) return;
+    event.preventDefault();
+    installButton.hidden = false;
+    installButton.onclick = async () => {
+      installButton.hidden = true;
+      try {
+        await event.prompt();
+      } catch {
+        note("פתחו את תפריט Chrome ובחרו הוספה למסך הבית");
+      }
+    };
+  });
+if (installButton)
+  window.addEventListener("appinstalled", () => {
     installButton.hidden = true;
-    try {
-      await event.prompt();
-    } catch {
-      note("פתחו את תפריט Chrome ובחרו הוספה למסך הבית");
-    }
-  };
-});
-if (installButton) window.addEventListener("appinstalled", () => {
-  installButton.hidden = true;
-});
+  });
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js");
 window.onoffline = () => connection(false);
 window.ononline = refresh;
-document.onvisibilitychange = refresh;
+document.onvisibilitychange = () => {
+  if (document.hidden) recognition?.stop();
+  else refresh();
+};
 session = (await api.auth.getSession()).data.session;
 if (session) {
   brand();
+  await restore();
   await refresh();
 } else login();
 setInterval(refresh, 7000);

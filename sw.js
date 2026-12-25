@@ -1,10 +1,11 @@
-const cache = "shopping-v6",
+const cache = "shopping-v7",
   assets = [
     "./",
     "index.html",
     "style.css",
     "app.js",
     "logic.js",
+    "offline.js",
     "icons.js",
     "client.js",
     "manifest.json",
@@ -13,7 +14,15 @@ const cache = "shopping-v6",
     "icon512.png",
   ].map((x) => new URL(x, self.registration.scope).href);
 self.oninstall = (e) =>
-  e.waitUntil(caches.open(cache).then((c) => c.addAll(assets.map(url => new Request(url, {cache:"reload"}))).then(() => self.skipWaiting())));
+  e.waitUntil(
+    caches
+      .open(cache)
+      .then((c) =>
+        c
+          .addAll(assets.map((url) => new Request(url, { cache: "reload" })))
+          .then(() => self.skipWaiting()),
+      ),
+  );
 self.onactivate = (e) =>
   e.waitUntil(
     caches
@@ -34,12 +43,17 @@ self.onfetch = (event) => {
   if (request.mode === "navigate") url.search = "";
   if (!assets.includes(url.href)) return;
   if (request.mode === "navigate" || request.destination === "manifest") {
-    event.respondWith(fetch(request, {cache: "no-cache"}).catch(async () => {
-      const saved = await (await caches.open(cache)).match(url.href);
-      return saved || Response.error();
-    }));
+    event.respondWith(
+      fetch(request, { cache: "no-cache" }).catch(async () => {
+        const saved = await (await caches.open(cache)).match(url.href);
+        return saved || Response.error();
+      }),
+    );
     return;
   }
-  event.respondWith(caches.open(cache).then(async c =>
-    (await c.match(request)) || fetch(request)));
+  event.respondWith(
+    caches
+      .open(cache)
+      .then(async (c) => (await c.match(request)) || fetch(request)),
+  );
 };

@@ -384,7 +384,9 @@ summary {
     padding: 15px;
   }
 }
-#install[hidden] { display: none; }
+#install[hidden] {
+  display: none;
+}
 article .trash {
   flex: 0 0 48px;
   padding: 0;
@@ -395,32 +397,177 @@ article .trash:active {
   background: #ffe5db;
 }
 @media (max-width: 390px) {
-  article:has(.trash) { padding-inline: 6px; gap: 3px; }
-  article:has(.trash) button:not(.grow) { padding-inline: 6px; }
+  article:has(.trash) {
+    padding-inline: 6px;
+    gap: 3px;
+  }
+  article:has(.trash) button:not(.grow) {
+    padding-inline: 6px;
+  }
 }
-.quick { background:#e7f5ed; padding:14px; border-radius:18px; margin:10px 0; }
-.quick label { margin:0; }
-#quick { background:white; height:74px; resize:vertical; }
-.entry { padding:10px 0; border-bottom:1px solid #c7dfd4; }
-.entry button { display:inline-flex; background:white; margin:5px 0 0 5px; }
-output { pointer-events: none; }
-.trip {padding:14px;background:#e7f5ed;border-radius:18px}
-.trip button {margin:6px 0;background:white}
-.trip .primary {background:var(--green)}
-.mark {width:52px;height:52px;flex:none;background:transparent}
-.mark b, #paper td b {display:inline-grid;place-items:center;border:2px solid currentColor;width:27px;height:27px;border-radius:5px}
-.mark[aria-checked=true] b {background:var(--green);color:white;border-color:var(--green)}
-#taken article {background:#e7f5ed}
-#paper {display:none}
+.quick {
+  background: #e7f5ed;
+  padding: 14px;
+  border-radius: 18px;
+  margin: 10px 0;
+}
+.quick label {
+  margin: 0;
+}
+#quick {
+  background: white;
+  height: 74px;
+  resize: vertical;
+}
+.entry {
+  padding: 10px 0;
+  border-bottom: 1px solid #c7dfd4;
+}
+.entry button {
+  display: inline-flex;
+  background: white;
+  margin: 5px 0 0 5px;
+}
+output {
+  pointer-events: none;
+}
+.trip {
+  padding: 14px;
+  background: #e7f5ed;
+  border-radius: 18px;
+}
+.trip button {
+  margin: 6px 0;
+  background: white;
+}
+.trip .primary {
+  background: var(--green);
+}
+.mark {
+  width: 52px;
+  height: 52px;
+  flex: none;
+  background: transparent;
+}
+.mark b,
+#paper td b {
+  display: inline-grid;
+  place-items: center;
+  border: 2px solid currentColor;
+  width: 27px;
+  height: 27px;
+  border-radius: 5px;
+}
+.mark[aria-checked="true"] b {
+  background: var(--green);
+  color: white;
+  border-color: var(--green);
+}
+#taken article {
+  background: #e7f5ed;
+}
+#paper {
+  display: none;
+}
 @media print {
-  @page {margin:14mm}
-  body:has(#paper) {background:white;color:black;margin:0;padding:0;max-width:none;font-size:12pt}
-  body:has(#paper)>:not(main), main:has(#paper)>:not(#paper) {display:none!important}
-  #paper {display:block}
-  #paper table {border-collapse:collapse;width:100%}
-  #paper th,#paper td {border-bottom:1px solid #aaa;text-align:right;padding:6pt}
-  #paper tr {break-inside:avoid}
-  #paper tbody tr:first-child {break-after:avoid}
-  #paper td b {width:15pt;height:15pt;border:1pt solid black;border-radius:0}
-  #paper p {font-size:10pt;color:black}
+  @page {
+    margin: 14mm;
+  }
+  body:has(#paper) {
+    background: white;
+    color: black;
+    margin: 0;
+    padding: 0;
+    max-width: none;
+    font-size: 12pt;
+  }
+  body:has(#paper) > :not(main),
+  main:has(#paper) > :not(#paper) {
+    display: none !important;
+  }
+  #paper {
+    display: block;
+  }
+  #paper table {
+    border-collapse: collapse;
+    width: 100%;
+  }
+  #paper th,
+  #paper td {
+    border-bottom: 1px solid #aaa;
+    text-align: right;
+    padding: 6pt;
+  }
+  #paper tr {
+    break-inside: avoid;
+  }
+  #paper tbody tr:first-child {
+    break-after: avoid;
+  }
+  #paper td b {
+    width: 15pt;
+    height: 15pt;
+    border: 1pt solid black;
+    border-radius: 0;
+  }
+  #paper p {
+    font-size: 10pt;
+    color: black;
+  }
+}
+.remember {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.remember input {
+  width: 22px;
+  min-height: 22px;
+  margin: 0;
+}
+.live {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #e0f4ea;
+  padding: 12px;
+  border-radius: 16px;
+  box-shadow: 0 4px 15px #13372d14;
+  line-height: 1.5;
+}
+.live progress {
+  margin: 4px 0;
+  display: block;
+}
+.live.over {
+  background: #ffe6d7;
+  color: #8d300e;
+  accent-color: #bb4109;
+}
+.compact {
+  padding: 6px 10px;
+  min-height: 44px;
+  background: white;
+  border: 1px solid #a4c9ba;
+  font-size: 15px;
+}
+.live button {
+  margin-inline-start: 6px;
+}
+#undo {
+  position: fixed;
+  bottom: 155px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #073b33;
+  color: white;
+  z-index: 6;
+}
+#undo[hidden] {
+  display: none;
+}
+@media print {
+  #undo {
+    display: none !important;
+  }
 }

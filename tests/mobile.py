@@ -15,7 +15,7 @@ def mock(route):
   assert payload['ver']==state['revision']
   state['revision']+=1
   for key,values in payload['changes'].items():
-   if key=='ready':state[key]=values
+   if key in ['ready','budget','route']:state[key]=values
    elif key=='purchase':state['history'].append(values)
    else:
     for v in values:
@@ -33,7 +33,7 @@ with sync_playwright() as w:
   p.on('console',lambda m:print(m.text[:200]) if m.type=='error' else None)
   p.route('https://*.supabase.co/**',mock)
   p.goto('http://127.0.0.1:%d/'%server.server_port)
-  p.fill('[name=email]','local@example.invalid')
+  p.check('#remember');p.fill('[name=email]','local@example.invalid')
   p.fill('[name=password]','local-test')
   p.click('form .primary')
   p.wait_for_selector('.tile')
@@ -68,6 +68,8 @@ with sync_playwright() as w:
  p.wait_for_selector('article')
  click('1');p.click('[data-do^="include"]');click('ready')
  p.wait_for_selector('.mark')
+ click('budget');fill('budget','5');save()
+ p.wait_for_selector('.live.over')
  p.emulate_media(media='print')
  assert p.is_visible('#paper') and not p.is_visible('nav') and p.locator('#paper td b').count()==1
  assert '6.50' in p.inner_text('#paper')
@@ -76,7 +78,11 @@ with sync_playwright() as w:
  p.click('[data-do^="toggle"]');p.wait_for_selector('[data-do=finish]')
  assert p.locator('#taken .mark[aria-checked=true]').count()==1 and not p.locator('.mark[aria-checked=false]').count()
  p.click('[data-do^="toggle"]');p.wait_for_selector('[data-do=finish]',state='hidden')
- p.click('[data-do^="toggle"]');click('finish');save()
+ p.click('[data-do^="shelf:"]');fill('unit_price','7');save()
+ click('finish');fill('withdrawn','50');fill('cash_paid','7');fill('store','בדיקה');save()
+ assert state['history'][0]['cash_paid']==7 and state['history'][0]['estimate']==6.5
+ click('6');p.get_by_text('מזומן החודש').click();p.get_by_text('השוואת מחירים בין חנויות').click()
+ assert '43.00' in p.inner_text('main')
  q.wait_for_selector('text=1 קניות',timeout=11000)
  assert len(state['history'])==1 and not state['cart'] and not state['needs']
  click('4');p.click('[data-do^="add:"]')
@@ -86,10 +92,15 @@ with sync_playwright() as w:
  p.click('article .trash svg')
  p.wait_for_selector('article',state='hidden')
  assert not state['cart'] and len(state['products'])==1 and not p.locator('dialog').is_visible()
+ click('undo');p.wait_for_selector('article');p.click('article .trash');p.wait_for_selector('article',state='hidden')
+ click('route');save()
  click('4')
  p.on('dialog',lambda d:d.accept())
  p.click('[data-do^="archive"]');p.wait_for_selector('article',state='hidden')
  click('1')
+ p.evaluate('''void (window.SpeechRecognition=class {start(){this.onresult({resultIndex:0,results:[Object.assign([{transcript:"שני תפוחים, לחם"}],{isFinal:true})]});this.onend()}})''')
+ click('voice')
+ assert p.input_value('#quick')=='2 תפוחים\nלחם'
  p.fill('#quick','2 תפוחים, לחם\nתפוחים')
  click('batch')
  p.wait_for_selector('[data-do^="remove:"]')
@@ -111,6 +122,16 @@ with sync_playwright() as w:
  click('0');click('5')
  p.set_input_files('[name=photos]','icon192.png')
  p.get_by_text('בדקו את הטקסט שזוהה').wait_for(timeout=20000)
- p.unroute_all();p.context.set_offline(True);p.reload();p.wait_for_selector('aside')
+ click('1')
+ p.context.set_offline(True)
+ p.fill('#quick','מוצר ללא רשת')
+ click('batch')
+ p.get_by_text('ממתינים לסנכרון',exact=False).wait_for()
+ p.reload();p.wait_for_selector('aside')
+ click('1');p.get_by_text('מוצר ללא רשת',exact=False).first.wait_for()
+ p.context.set_offline(False);p.wait_for_selector('aside',state='hidden')
+ assert any(r['name']=='מוצר ללא רשת' for r in state['cart'])
+ p.reload();p.wait_for_selector('.tile')
+ assert p.evaluate("!!localStorage.getItem('our-family')")
  assert not errors
  print('PASS')
